@@ -18,3 +18,18 @@ has_backends = find_spec("ngh2") is not None and find_spec("h2") is not None
 is_gevent_patched = os.environ.get("NON_GEVENT") != "1"
 
 collect_ignore_glob = [] if has_backends and is_gevent_patched else ["test_*.py"]
+
+import gc  # noqa: E402
+
+import pytest  # noqa: E402
+
+_GC_MODE = os.environ.get("GHC_GC", "")
+if _GC_MODE == "disable":
+    gc.disable()
+
+
+@pytest.fixture(autouse=True)
+def _debug_gc():
+    yield
+    if _GC_MODE == "collect":
+        gc.collect()

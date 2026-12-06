@@ -4,18 +4,18 @@ on: [push]
 
 jobs:
   windows-debug:
-    name: ${{ matrix.variant }} py${{ matrix.python }} ${{ matrix.select }}
+    name: ${{ matrix.variant }} py${{ matrix.python }} gc=${{ matrix.gc }}
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline, python: '3.14', select: "test_idle_session_notices_goaway_before_reuse"}
-          - {variant: baseline, python: '3.14', select: "test_idle_session_notices_closed_connection_before_reuse"}
-          - {variant: baseline, python: '3.14', select: "test_busy_session_is_not_polled"}
-          - {variant: baseline, python: '3.14', select: "test_session_failures"}
-          - {variant: baseline, python: '3.14', select: "test_idle_session or test_busy_session"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: ""}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "collect"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "disable"}
+          - {variant: baseline, python: '3.15', select: "not test_nothing", gc: "collect"}
+          - {variant: baseline, python: '3.15', select: "not test_nothing", gc: "disable"}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -32,10 +32,11 @@ jobs:
         shell: bash
         env:
           GHC_H2_DEBUG: ${{ matrix.variant }}
+          GHC_GC: ${{ matrix.gc }}
         run: |
           # Test failures (exit code 1) are expected for the variants; only a
           # crash of the interpreter counts.
-          for i in $(seq 1 60); do
+          for i in $(seq 1 20); do
             echo "=== iteration $i"; rm -f close.log
             rc=0
             uv run pytest tests/http2 -m "not network" -v -p no:cacheprovider -k "${{ matrix.select }}" > out.txt 2>&1 || rc=$?
@@ -43,31 +44,4 @@ jobs:
             if grep -q "fatal exception" out.txt || { [ "$rc" != "0" ] && [ "$rc" != "1" ]; }; then
               echo "CRASH in iteration $i (exit code $rc)"; grep -n "fatal exception" -A12 out.txt | head -40; echo "--- last closes"; tail -40 close.log; echo "--- output"; head -5 out.txt; exit 1
             fi
-          done
-
-  ngh2-only:
-    name: ngh2 only ${{ matrix.mode }}
-    runs-on: windows-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [goaway, goaway_window, closed_window, plain]
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          submodules: recursive
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
-        with:
-          python-version: '3.14'
-          enable-cache: true
-      - name: Install project and dependencies
-        run: uv sync
-      - name: Run
-        shell: bash
-        run: |
-          for i in $(seq 1 30); do
-            uv run python -X faulthandler debug/ngh2_goaway.py ${{ matrix.mode }} 20000 || { echo "CRASH in round $i"; exit 1; }
           done
