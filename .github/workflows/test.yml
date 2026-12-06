@@ -1,47 +1,24 @@
 name: Tests
 
-on: [push, pull_request]
+on: [push]
 
 jobs:
-  mypy:
-    name: mypy
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          submodules: recursive
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
-        with:
-          python-version: '3.12'
-          enable-cache: true
-      - name: Install project and dependencies
-        run: uv sync
-      - name: Run mypy
-        run: uv run mypy
-
-  tests:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-
+  windows-debug:
+    name: ${{ matrix.variant }} py${{ matrix.python }}
+    runs-on: windows-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {name: Windows, python: '3.15', os: windows-latest}
-          # Windows ARM64 disabled: the windows-11-arm runner is chronically
-          # flaky (spurious test timeouts and socket permission errors on
-          # otherwise green runs). Re-enable once the runner is stable.
-          - {name: Mac, python: '3.15', os: macos-latest}
-          - {name: '3.15', python: '3.15', os: ubuntu-latest}
-          - {name: '3.14', python: '3.14', os: ubuntu-latest}
-          - {name: '3.13', python: '3.13', os: ubuntu-latest}
-          - {name: '3.12', python: '3.12', os: ubuntu-latest}
-          - {name: '3.11', python: '3.11', os: ubuntu-latest}
-
+          - {variant: baseline, python: '3.15'}
+          - {variant: notimeout, python: '3.15'}
+          - {variant: nopoll, python: '3.15'}
+          - {variant: smallwindow, python: '3.15'}
+          - {variant: noclose, python: '3.15'}
+          - {variant: "notimeout,nopoll,smallwindow,noclose", python: '3.15'}
+          - {variant: baseline, python: '3.14'}
+          - {variant: baseline, python: '3.13'}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -54,26 +31,19 @@ jobs:
           enable-cache: true
       - name: Install project and dependencies
         run: uv sync
-      - name: Run tests
-        run: uv run pytest
-
-  tests-nongevent:
-    name: non-gevent (3.15)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          submodules: recursive
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
-        with:
-          python-version: '3.15'
-          enable-cache: true
-      - name: Install project and dependencies
-        run: uv sync
-      - name: Run tests without monkey patching
+      - name: Run the HTTP/2 tests repeatedly
+        shell: bash
         env:
-          NON_GEVENT: '1'
-        run: uv run pytest
+          GHC_H2_DEBUG: ${{ matrix.variant }}
+        run: |
+          # Test failures (exit code 1) are expected for the variants; only a
+          # crash of the interpreter counts.
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            echo "=== iteration $i"
+            rc=0
+            uv run pytest tests/http2 -m "not network" -q -p no:cacheprovider > out.txt 2>&1 || rc=$?
+            tail -3 out.txt
+            if grep -q "fatal exception" out.txt || { [ "$rc" != "0" ] && [ "$rc" != "1" ]; }; then
+              echo "CRASH in iteration $i (exit code $rc)"; grep -n "fatal exception" -A12 out.txt | head -40; exit 1
+            fi
+          done

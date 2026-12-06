@@ -13,6 +13,7 @@ adds the I/O glue:
 """
 
 import errno
+import os
 import time
 from collections.abc import Iterable
 
@@ -62,6 +63,8 @@ _CONNECTION_SPECIFIC_HEADERS = frozenset(
 )
 
 HeaderList = list[tuple[str, str]]
+
+_DEBUG = set(os.environ.get("GHC_H2_DEBUG", "").split(","))
 
 
 def format_error_code(error_code: int) -> str:
@@ -214,6 +217,9 @@ def create_client_connection(
 ) -> ngh2.Connection:
     """Create a client connection with the preface and SETTINGS queued."""
     connection = ngh2.Connection(ngh2.Role.CLIENT)
+    if "smallwindow" in _DEBUG:
+        connection.initiate_connection({ngh2.Setting.ENABLE_PUSH: 0})
+        return connection
     connection.initiate_connection(DEFAULT_LOCAL_SETTINGS if settings is None else settings)
     # SETTINGS only covers the stream windows; the connection window is
     # raised with a WINDOW_UPDATE of its own.
@@ -365,7 +371,7 @@ class HTTP2Wire:
         self._raise_if_broken()
         try:
             try:
-                if recv_timeout is None:
+                if recv_timeout is None or "notimeout" in _DEBUG:
                     inbound = self._sock.recv(max_bytes)
                 else:
                     inbound = None
@@ -433,7 +439,8 @@ class HTTP2Wire:
             self._on_broken(mapped)
             # Nothing can be read or written any more. Closing also
             # wakes a greenlet blocked in ``recv``.
-            self.close_sock()
+            if "noclose" not in _DEBUG:
+                self.close_sock()
         return mapped
 
     def _raise_if_broken(self) -> None:
@@ -619,7 +626,7 @@ class HTTP2Session(HTTP2Wire):
         Call this before reusing an idle session and check
         :attr:`is_usable` afterwards. Never blocks.
         """
-        if self.is_broken or self._sock_closed:
+        if self.is_broken or self._sock_closed or "nopoll" in _DEBUG:
             return
         if not self._recv_lock.acquire(blocking=False):
             return  # a greenlet is reading, the session is up to date
