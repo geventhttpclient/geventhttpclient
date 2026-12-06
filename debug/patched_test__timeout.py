@@ -1,4 +1,5 @@
 import gc
+import time
 
 import gevent.testing as greentest
 import gevent
@@ -152,11 +153,14 @@ class Test(greentest.TestCase):
 class _TrackedTimer(object):
     # Wraps a native timer to record whether it was closed.
 
-    def __init__(self, timer):
+    def __init__(self, timer, start_error=None):
         self._timer = timer
+        self._start_error = start_error
         self.closed = False
 
     def start(self, *args, **kwargs):
+        if self._start_error is not None:
+            raise self._start_error
         return self._timer.start(*args, **kwargs)
 
     def stop(self):
@@ -182,10 +186,11 @@ class _TrackingHub(object):
     def __init__(self):
         self.loop = self
         self.created = []
+        self.start_error = None
         self._real_loop = get_hub().loop
 
     def timer(self, *args, **kwargs):
-        timer = _TrackedTimer(self._real_loop.timer(*args, **kwargs))
+        timer = _TrackedTimer(self._real_loop.timer(*args, **kwargs), self.start_error)
         self.created.append(timer)
         return timer
 
@@ -263,7 +268,7 @@ class TestNativeTimerLifetime(greentest.TestCase):
         timeout = gevent.Timeout(SHOULD_EXPIRE)
         timeout.start()
         with self.assertRaises(gevent.Timeout) as exc:
-            gevent.sleep(SHOULD_NOT_EXPIRE)
+            get_hub().switch()
         self.assertIs(exc.exception, timeout)
         self.assertFalse(timeout.pending)
         self.assertAllTimersClosed(1)
@@ -282,7 +287,7 @@ class TestNativeTimerLifetime(greentest.TestCase):
         timeout.start()
         self.assertTrue(timeout.pending)
         with self.assertRaises(gevent.Timeout) as exc:
-            gevent.sleep(SHOULD_NOT_EXPIRE)
+            get_hub().switch()
         self.assertIs(exc.exception, timeout)
         self.assertAllTimersClosed(2)
 
@@ -292,8 +297,75 @@ class TestNativeTimerLifetime(greentest.TestCase):
         for _ in range(2):
             timeout.start()
             with self.assertRaises(gevent.Timeout):
-                gevent.sleep(SHOULD_NOT_EXPIRE)
+                get_hub().switch()
         timeout.close()
+        self.assertAllTimersClosed(2)
+
+    def test_start_again_before_expiration_is_delivered(self):
+        # libuv stops a timer when it expires and runs our callback
+        # later in the same iteration of the loop. A timeout that is
+        # started again in between is neither pending nor active, but
+        # still has its timer.
+        self.ignore_timers_so_far()
+        timeout = gevent.Timeout(SHOULD_EXPIRE * 5)
+        restarted = []
+
+        def restart():
+            try:
+                timeout.start()
+            except AssertionError:
+                # Other loops still consider the timeout pending.
+                restarted.append(False)
+            else:
+                restarted.append(True)
+
+        timeout.start()
+        # Expires first, so its callback runs first.
+        earlier = get_hub().loop.timer(SHOULD_EXPIRE)
+        earlier.start(restart)
+        try:
+            # Block the loop until both timers are overdue.
+            time.sleep(SHOULD_EXPIRE * 10)
+            with self.assertRaises(gevent.Timeout) as exc:
+                get_hub().switch()
+        finally:
+            earlier.close()
+        self.assertIs(exc.exception, timeout)
+        self.assertEqual(1, len(restarted))
+        timeout.close()
+        self.assertAllTimersClosed(2 if restarted[0] else 1)
+
+    def test_start_fails(self):
+        self.ignore_timers_so_far()
+        self.hub.start_error = RuntimeError("cannot start")
+        timeout = gevent.Timeout(SHOULD_NOT_EXPIRE)
+        with self.assertRaises(RuntimeError):
+            timeout.start()
+        self.assertFalse(timeout.pending)
+        self.assertAllTimersClosed(1)
+
+    def test_start_new_cancelled(self):
+        self.ignore_timers_so_far()
+        timeout = gevent.Timeout.start_new(SHOULD_NOT_EXPIRE)
+        self.assertTrue(timeout.pending)
+        timeout.cancel()
+        self.assertAllTimersClosed(1)
+
+    def test_internal_one_shot_cancelled(self):
+        self.ignore_timers_so_far()
+        # pylint:disable-next=protected-access
+        timeout = gevent.Timeout._start_new_or_dummy(SHOULD_NOT_EXPIRE)
+        self.assertTrue(timeout.pending)
+        timeout.cancel()
+        self.assertAllTimersClosed(1)
+        with self.assertRaises(AssertionError):
+            timeout.start()
+
+    def test_with_timeout(self):
+        self.ignore_timers_so_far()
+        gevent.with_timeout(SHOULD_NOT_EXPIRE, gevent.sleep, 0)
+        with self.assertRaises(gevent.Timeout):
+            gevent.with_timeout(SHOULD_EXPIRE, get_hub().switch)
         self.assertAllTimersClosed(2)
 
     def test_cannot_start_after_close(self):
@@ -319,7 +391,9 @@ class TestLibuvHandles(greentest.TestCase):
 
     def test_dropped_timeouts_leave_no_handles(self):
         before = self._count_handles()
-        for _ in range(100):
+        # Few enough to stay well within the time allowed for a test
+        # where timers are coarse; every leaked timer is a handle.
+        for _ in range(20):
             gevent.Timeout(SHOULD_NOT_EXPIRE)
 
             timeout = gevent.Timeout(SHOULD_NOT_EXPIRE)
@@ -329,7 +403,7 @@ class TestLibuvHandles(greentest.TestCase):
             timeout = gevent.Timeout(0.001)
             timeout.start()
             try:
-                gevent.sleep(SHOULD_NOT_EXPIRE)
+                get_hub().switch()
             except gevent.Timeout:
                 pass
             del timeout
