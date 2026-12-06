@@ -20,12 +20,12 @@ The tests verify:
 """
 
 import io
-import time
 
 import gevent
 import pytest
 
 from geventhttpclient import Session, httpx
+from geventhttpclient.http2.errors import HTTP2TimeoutError
 from geventhttpclient.useragent import BadStatusCode, RetriesExceeded, UserAgent
 
 from .servers import H2ServerConfig, H2TestServer
@@ -180,7 +180,7 @@ def _status_from_path(method: str, path: str, headers, body: bytes) -> dict[str,
 @pytest.fixture
 def status_server():
     with H2TestServer(config=H2ServerConfig(handler=_status_from_path)) as server:
-        yield f"https://localhost:{server.port}"
+        yield f"https://127.0.0.1:{server.port}"
 
 
 def test_error_status_raises_bad_status_code(status_server) -> None:
@@ -255,10 +255,10 @@ def test_file_payload_is_sent_unchanged() -> None:
         ua = UserAgent(http2=True, insecure=True)
         try:
             ua.urlopen(
-                f"https://localhost:{server.port}/", method="POST", payload=io.StringIO(content)
+                f"https://127.0.0.1:{server.port}/", method="POST", payload=io.StringIO(content)
             )
             ua.urlopen(
-                f"https://localhost:{server.port}/",
+                f"https://127.0.0.1:{server.port}/",
                 method="POST",
                 payload=io.BytesIO(content.encode()),
             )
@@ -270,22 +270,25 @@ def test_file_payload_is_sent_unchanged() -> None:
 def test_timeout_is_retried_like_an_http1_socket_timeout() -> None:
     """On HTTP/1.1 a socket timeout is retried ``max_retries`` times and
     ends in ``RetriesExceeded``; the HTTP/2 path has to behave alike."""
-    calls: list[str] = []
+    errors: list[BaseException] = []
+
+    class RecordingUserAgent(UserAgent):
+        def _handle_error(self, e, url=None):
+            errors.append(e)
+            return super()._handle_error(e, url=url)
 
     def handler(method, path, headers, body):
-        calls.append(path)
         gevent.sleep(0.6)
         return {"status": 200, "headers": [], "body": b""}
 
     with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
-        ua = UserAgent(http2=True, insecure=True, network_timeout=0.2, max_retries=2, retry_delay=0)
+        ua = RecordingUserAgent(
+            http2=True, insecure=True, network_timeout=0.2, max_retries=2, retry_delay=0
+        )
         try:
             with pytest.raises(RetriesExceeded):
-                ua.urlopen(f"https://localhost:{server.port}/slow")
+                ua.urlopen(f"https://127.0.0.1:{server.port}/slow")
         finally:
             ua.close()
-        # The server works through the requests one after the other.
-        deadline = time.monotonic() + 5.0
-        while len(calls) < 3 and time.monotonic() < deadline:
-            gevent.sleep(0.05)
-    assert calls == ["/slow"] * 3
+    # The request and two more attempts, each ended by the timeout.
+    assert [type(e) for e in errors] == [HTTP2TimeoutError] * 3
