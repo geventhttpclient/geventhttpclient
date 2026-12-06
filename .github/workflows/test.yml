@@ -11,14 +11,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline, python: '3.14', select: "not test_idle_session_notices_goaway_before_reuse", gc: "", goaway: ""}
-          - {variant: baseline, python: '3.14', select: "not test_idle_session_notices_goaway_before_reuse", gc: "", goaway: ""}
-          - {variant: baseline, python: '3.14', select: "not test_idle_session_notices_closed_connection_before_reuse", gc: "", goaway: ""}
-          - {variant: baseline, python: '3.14', select: "not test_busy_session_is_not_polled", gc: "", goaway: ""}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "", goaway: "poolclose"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "", goaway: "collect"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "", goaway: "poolclose,collect"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "", goaway: ""}
+          - {variant: baseline0, python: '3.14', select: "not test_nothing", gc: "", goaway: ""}
+          - {variant: baseline1, python: '3.14', select: "not test_nothing", gc: "", goaway: ""}
+          - {variant: baseline2, python: '3.14', select: "not test_nothing", gc: "", goaway: ""}
+          - {variant: baseline3, python: '3.13', select: "not test_nothing", gc: "", goaway: ""}
+          - {variant: baseline4, python: '3.13', select: "not test_nothing", gc: "", goaway: ""}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -37,6 +34,9 @@ jobs:
           GHC_H2_DEBUG: ${{ matrix.variant }}
           GHC_GC: ${{ matrix.gc }}
           GHC_GOAWAY: ${{ matrix.goaway }}
+          PYTHONMALLOC: debug
+          PYTHONTRACEMALLOC: 12
+          PYTHONFAULTHANDLER: 1
         run: |
           # Test failures (exit code 1) are expected for the variants; only a
           # crash of the interpreter counts.
@@ -46,6 +46,6 @@ jobs:
             uv run pytest tests/http2 -m "not network" -v -p no:cacheprovider -k "${{ matrix.select }}" > out.txt 2>&1 || rc=$?
             tail -1 out.txt
             if grep -q "fatal exception" out.txt || { [ "$rc" != "0" ] && [ "$rc" != "1" ]; }; then
-              echo "CRASH in iteration $i (exit code $rc)"; grep -n "fatal exception" -A12 out.txt | head -40; echo "--- last closes"; tail -40 close.log; echo "--- output"; head -5 out.txt; exit 1
+              echo "CRASH in iteration $i (exit code $rc)"; grep -n "fatal exception" -A12 out.txt | head -40; echo "--- last closes"; tail -40 close.log; echo "--- output"; grep -n "Debug memory block\|FORBIDDENBYTE\|Fatal Python error\|memory block\|bytes originally\|allocated at\|File \|was overwritten\|not all FORBIDDENBYTE" out.txt | tail -80; echo "--- tail"; tail -60 out.txt; exit 1
             fi
           done
