@@ -40,6 +40,12 @@ except ImportError as e:
 #: window costs nothing extra.
 RECEIVE_WINDOW_SIZE = 16 * 1024 * 1024
 
+#: 1xx responses kept per request. The protocol sets no limit, and a
+#: header block of a few bytes on the wire can decode to tens of
+#: kilobytes (HPACK references), so a server could otherwise make the
+#: client hold any amount of memory for a single request.
+MAX_INFORMATIONAL_RESPONSES = 16
+
 #: SETTINGS sent with the connection preface. Server push is disabled
 #: (a client has no use for it), and the header list limit is advertised
 #: so that well-behaved servers do not send blocks we would reject.
@@ -708,7 +714,11 @@ class HTTP2Session(HTTP2Wire):
                     if (handle := self._handles.get(stream_id)) is not None:
                         handle.last_activity = now
                         status_code = extract_status_code(headers)
-                        if status_code is not None:
+                        if len(handle.informational) >= MAX_INFORMATIONAL_RESPONSES:
+                            self._abort_stream(
+                                handle, "the server sent too many informational responses"
+                            )
+                        elif status_code is not None:
                             handle.informational.append((status_code, decode_headers(headers)))
                 case ngh2.TrailersReceived(stream_id=stream_id, headers=headers):
                     if (handle := self._handles.get(stream_id)) is not None:
@@ -731,6 +741,12 @@ class HTTP2Session(HTTP2Wire):
                     if self._wire_error is None:
                         self._wire_error = HTTP2WireError(reason)
                     self._fail_streams(int(error_code), reason)
+
+    def _abort_stream(self, handle: HTTP2ResponseHandle, reason: str) -> None:
+        """Fail the stream of *handle* from this side and tell the peer."""
+        del self._handles[handle.stream_id]
+        handle._close(ngh2.ErrorCode.CANCEL, f"stream {handle.stream_id} was aborted: {reason}")
+        self._connection.reset_stream(handle.stream_id, ngh2.ErrorCode.CANCEL)
 
     def _complete_stream(self, stream_id: int) -> None:
         """The peer finished its response on *stream_id*.

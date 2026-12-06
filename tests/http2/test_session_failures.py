@@ -10,7 +10,12 @@ import ngh2
 import pytest
 
 from geventhttpclient.http2.pool import HTTP2ConnectionPool
-from geventhttpclient.http2.session import HTTP2ResponseHandle, HTTP2Session, HTTP2WireError
+from geventhttpclient.http2.session import (
+    MAX_INFORMATIONAL_RESPONSES,
+    HTTP2ResponseHandle,
+    HTTP2Session,
+    HTTP2WireError,
+)
 
 from .fakes import FakeServerSession, HeaderList, decode_headers
 from .test_session import FakeSocket
@@ -164,6 +169,33 @@ def test_informational_responses_are_kept_apart() -> None:
     assert handle.status_code == 200
     assert handle.informational == [(103, [("link", "</style.css>; rel=preload")])]
     assert handle.headers == []
+
+
+def test_flood_of_informational_responses_aborts_the_stream() -> None:
+    """Nothing in HTTP/2 limits the 1xx responses to a request, and
+    HPACK lets each cost the server a few bytes while it decodes to
+    kilobytes. The client keeps a bounded number and gives up after."""
+
+    def flood(exchange: Exchange, stream_id: int, headers: HeaderList) -> None:
+        for _ in range(MAX_INFORMATIONAL_RESPONSES + 5):
+            exchange.send(
+                exchange.server.submit_informational(
+                    stream_id, [(":status", "103"), ("link", "x" * 1000)]
+                )
+            )
+
+    exchange = Exchange(flood)
+    handle = exchange.session.submit_request("GET", "/", "example.com")
+    exchange.pump_until_closed(handle)
+    assert len(handle.informational) == MAX_INFORMATIONAL_RESPONSES
+    assert handle.failure is not None and "informational" in handle.failure
+    exchange.pump()
+    assert any(
+        isinstance(e, ngh2.StreamReset) and e.error_code == ngh2.ErrorCode.CANCEL
+        for e in exchange.server_events
+    )
+    # Only that stream is given up.
+    assert exchange.session.is_usable
 
 
 def test_early_response_cancels_the_rest_of_the_upload() -> None:
