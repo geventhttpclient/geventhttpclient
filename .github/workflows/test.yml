@@ -11,12 +11,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline, python: '3.14', select: "not test_nothing"}
-          - {variant: neverclose, python: '3.14', select: "not test_nothing"}
-          - {variant: yieldafterclose, python: '3.14', select: "not test_nothing"}
-          - {variant: nopoll, python: '3.14', select: "not test_nothing"}
-          - {variant: neverclose, python: '3.15', select: "not test_nothing"}
-          - {variant: yieldafterclose, python: '3.15', select: "not test_nothing"}
+          - {variant: baseline0, python: '3.14', select: "not test_nothing"}
+          - {variant: baseline1, python: '3.14', select: "not test_nothing"}
+          - {variant: baseline2, python: '3.14', select: "not test_nothing"}
+          - {variant: baseline3, python: '3.14', select: "not test_nothing"}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -37,11 +35,11 @@ jobs:
           # Test failures (exit code 1) are expected for the variants; only a
           # crash of the interpreter counts.
           for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-            echo "=== iteration $i"
+            echo "=== iteration $i"; rm -f close.log
             rc=0
-            uv run pytest tests/http2 -m "not network" -q -p no:cacheprovider -k "${{ matrix.select }}" > out.txt 2>&1 || rc=$?
-            tail -3 out.txt
+            uv run pytest tests/http2 -m "not network" -v -p no:cacheprovider -k "${{ matrix.select }}" > out.txt 2>&1 || rc=$?
+            tail -1 out.txt
             if grep -q "fatal exception" out.txt || { [ "$rc" != "0" ] && [ "$rc" != "1" ]; }; then
-              echo "CRASH in iteration $i (exit code $rc)"; grep -n "fatal exception" -A12 out.txt | head -40; exit 1
+              echo "CRASH in iteration $i (exit code $rc)"; grep -n "fatal exception" -A12 out.txt | head -40; echo "--- last closes"; tail -40 close.log; echo "--- output"; head -5 out.txt; exit 1
             fi
           done

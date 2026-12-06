@@ -284,6 +284,16 @@ class HTTP2Wire:
         if self._sock_closed:
             return
         self._sock_closed = True
+        import traceback
+
+        with open("close.log", "a") as log:
+            frames = traceback.extract_stack(limit=7)[:-1]
+            log.write(
+                f"{os.environ.get('PYTEST_CURRENT_TEST')} fd={getattr(self._sock, 'fileno', lambda: None)()} "
+                f"broken={self._wire_error!r} "
+                + " < ".join(f"{f.name}:{f.lineno}" for f in reversed(frames))
+                + "\n"
+            )
         if "neverclose" in _DEBUG:
             _LEAKED.append(self._sock)
             return
