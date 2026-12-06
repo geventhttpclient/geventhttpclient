@@ -92,134 +92,135 @@ def _make_round_trip(
 # ---------------------------------------------------------------------------
 
 
-class TestRead:
-    def test_read_all(self) -> None:
-        h = _make_round_trip(b"the body")
-        r = HTTP2Response(h)
-        assert r.read() == b"the body"
-        assert r.status_code == 200
-
-    def test_read_n_bytes(self) -> None:
-        h = _make_round_trip(b"abcdefghij")
-        r = HTTP2Response(h)
-        assert r.read(3) == b"abc"
-        assert r.read(3) == b"def"
-        assert r.read(10) == b"ghij"
-
-    def test_read_returns_empty_at_eof(self) -> None:
-        h = _make_round_trip(b"")
-        r = HTTP2Response(h)
-        assert r.read() == b""
-        assert r.read(1024) == b""
+def test_read_all() -> None:
+    h = _make_round_trip(b"the body")
+    r = HTTP2Response(h)
+    assert r.read() == b"the body"
+    assert r.status_code == 200
 
 
-class TestIterContent:
-    def test_iter_chunks(self) -> None:
-        h = _make_round_trip(b"x" * 100, chunks=[b"x" * 100])
-        r = HTTP2Response(h)
-        chunks = list(r.iter_content(chunk_size=10))
-        assert b"".join(chunks) == b"x" * 100
-        # All chunks except possibly the last are exactly chunk_size.
-        for c in chunks[:-1]:
-            assert len(c) == 10
-
-    def test_iter_handles_multi_frame_body(self) -> None:
-        h = _make_round_trip(
-            chunks=[b"chunk-1-", b"chunk-2-", b"chunk-3"],
-        )
-        r = HTTP2Response(h)
-        assert b"".join(r.iter_content()) == b"chunk-1-chunk-2-chunk-3"
+def test_read_n_bytes() -> None:
+    h = _make_round_trip(b"abcdefghij")
+    r = HTTP2Response(h)
+    assert r.read(3) == b"abc"
+    assert r.read(3) == b"def"
+    assert r.read(10) == b"ghij"
 
 
-class TestReadRegressions:
-    """Regression tests for cursor and body cache handling."""
-
-    def test_read_without_arg_returns_remainder(self) -> None:
-        """``read()`` with no argument must return the remainder,
-        not the full body (reset cursor bug)."""
-        h = _make_round_trip(b"0123456789")
-        r = HTTP2Response(h)
-        assert r.read(3) == b"012"
-        assert r.read() == b"3456789"
-        # Subsequent read returns empty.
-        assert r.read() == b""
-
-    def test_iter_lines_across_chunk_boundary(self) -> None:
-        """A ``\\r\\n`` straddling a chunk boundary must produce one
-        line, not a phantom empty one."""
-        body = b"a" * 4095 + b"\r\nb"
-        h = _make_round_trip(body)
-        r = HTTP2Response(h)
-        lines = list(r.iter_lines(chunk_size=4096))
-        assert lines == [b"a" * 4095, b"b"]
-
-    def test_readline_does_not_eat_remainder(self) -> None:
-        """``HTTP2SocketResponseBridge.readline`` must leave the
-        rest of the body for subsequent ``read()`` calls."""
-        from geventhttpclient.http2.response import HTTP2SocketResponseBridge
-
-        h = _make_round_trip(b"zeile1\r\nzeile2\r\nzeile3")
-        r = HTTP2Response(h)
-        bridge = HTTP2SocketResponseBridge(r)
-        assert bridge.readline() == b"zeile1\r\n"
-        assert bridge.read() == b"zeile2\r\nzeile3"
-
-    def test_body_cache_picks_up_late_data_frames(self) -> None:
-        """Reading before the stream ended used
-        to freeze the body cache -- a later DATA frame was invisible
-        and repeated reads kept returning the stale partial body.
-        The cache must rebuild as ``unread remainder + new parts``
-        and reset the cursor."""
-        h = _make_round_trip(b"first-part|")
-        r = HTTP2Response(h)
-        assert r.read(5) == b"first"
-        # The session's ``_on_data`` appends to ``handle.body_parts``.
-        h.body_parts.append(b"second-part|")
-        # The unread remainder plus the late frame, no duplication.
-        assert r.read() == b"-part|second-part|"
-        # A fully drained response still surfaces late frames.
-        h2 = _make_round_trip(b"abc")
-        r2 = HTTP2Response(h2)
-        assert r2.read() == b"abc"
-        h2.body_parts.append(b"def")
-        assert r2.read() == b"def"
+def test_read_returns_empty_at_eof() -> None:
+    h = _make_round_trip(b"")
+    r = HTTP2Response(h)
+    assert r.read() == b""
+    assert r.read(1024) == b""
 
 
-class TestIterLines:
-    def test_basic_lines(self) -> None:
-        h = _make_round_trip(b"alpha\r\nbeta\r\ngamma")
-        r = HTTP2Response(h)
-        lines = list(r.iter_lines())
-        assert lines == [b"alpha", b"beta", b"gamma"]
+def test_iter_chunks() -> None:
+    h = _make_round_trip(b"x" * 100, chunks=[b"x" * 100])
+    r = HTTP2Response(h)
+    chunks = list(r.iter_content(chunk_size=10))
+    assert b"".join(chunks) == b"x" * 100
+    # All chunks except possibly the last are exactly chunk_size.
+    for c in chunks[:-1]:
+        assert len(c) == 10
 
 
-class TestJson:
-    def test_json_body(self) -> None:
-        h = _make_round_trip(b'{"key":"value","n":1}')
-        r = HTTP2Response(h)
-        assert r.json() == {"key": "value", "n": 1}
+def test_iter_handles_multi_frame_body() -> None:
+    h = _make_round_trip(
+        chunks=[b"chunk-1-", b"chunk-2-", b"chunk-3"],
+    )
+    r = HTTP2Response(h)
+    assert b"".join(r.iter_content()) == b"chunk-1-chunk-2-chunk-3"
 
 
-class TestRaiseForStatus:
-    @pytest.mark.parametrize("status", [400, 404, 500, 503])
-    def test_4xx_5xx_raises(self, status: int) -> None:
-        h = _make_round_trip(b"", status=status)
-        r = HTTP2Response(h)
-        with pytest.raises(HTTP2ResponseError, match=str(status)):
-            r.raise_for_status()
-
-    @pytest.mark.parametrize("status", [200, 201, 204, 301, 302, 304])
-    def test_2xx_3xx_does_not_raise(self, status: int) -> None:
-        h = _make_round_trip(b"", status=status)
-        r = HTTP2Response(h)
-        r.raise_for_status()  # must not raise
+# Regression tests for cursor and body cache handling.
 
 
-class TestContextManager:
-    def test_with_statement(self) -> None:
-        h = _make_round_trip(b"hi")
-        with HTTP2Response(h) as r:
-            assert r.read() == b"hi"
+def test_read_without_arg_returns_remainder() -> None:
+    """``read()`` with no argument must return the remainder,
+    not the full body (reset cursor bug)."""
+    h = _make_round_trip(b"0123456789")
+    r = HTTP2Response(h)
+    assert r.read(3) == b"012"
+    assert r.read() == b"3456789"
+    # Subsequent read returns empty.
+    assert r.read() == b""
+
+
+def test_iter_lines_across_chunk_boundary() -> None:
+    """A ``\\r\\n`` straddling a chunk boundary must produce one
+    line, not a phantom empty one."""
+    body = b"a" * 4095 + b"\r\nb"
+    h = _make_round_trip(body)
+    r = HTTP2Response(h)
+    lines = list(r.iter_lines(chunk_size=4096))
+    assert lines == [b"a" * 4095, b"b"]
+
+
+def test_readline_does_not_eat_remainder() -> None:
+    """``HTTP2SocketResponseBridge.readline`` must leave the
+    rest of the body for subsequent ``read()`` calls."""
+    from geventhttpclient.http2.response import HTTP2SocketResponseBridge
+
+    h = _make_round_trip(b"zeile1\r\nzeile2\r\nzeile3")
+    r = HTTP2Response(h)
+    bridge = HTTP2SocketResponseBridge(r)
+    assert bridge.readline() == b"zeile1\r\n"
+    assert bridge.read() == b"zeile2\r\nzeile3"
+
+
+def test_body_cache_picks_up_late_data_frames() -> None:
+    """Reading before the stream ended used
+    to freeze the body cache -- a later DATA frame was invisible
+    and repeated reads kept returning the stale partial body.
+    The cache must rebuild as ``unread remainder + new parts``
+    and reset the cursor."""
+    h = _make_round_trip(b"first-part|")
+    r = HTTP2Response(h)
+    assert r.read(5) == b"first"
+    # The session's ``_on_data`` appends to ``handle.body_parts``.
+    h.body_parts.append(b"second-part|")
+    # The unread remainder plus the late frame, no duplication.
+    assert r.read() == b"-part|second-part|"
+    # A fully drained response still surfaces late frames.
+    h2 = _make_round_trip(b"abc")
+    r2 = HTTP2Response(h2)
+    assert r2.read() == b"abc"
+    h2.body_parts.append(b"def")
+    assert r2.read() == b"def"
+
+
+def test_iter_lines_splits_on_newlines() -> None:
+    h = _make_round_trip(b"alpha\r\nbeta\r\ngamma")
+    r = HTTP2Response(h)
+    lines = list(r.iter_lines())
+    assert lines == [b"alpha", b"beta", b"gamma"]
+
+
+def test_json_body() -> None:
+    h = _make_round_trip(b'{"key":"value","n":1}')
+    r = HTTP2Response(h)
+    assert r.json() == {"key": "value", "n": 1}
+
+
+@pytest.mark.parametrize("status", [400, 404, 500, 503])
+def test_4xx_5xx_raises(status: int) -> None:
+    h = _make_round_trip(b"", status=status)
+    r = HTTP2Response(h)
+    with pytest.raises(HTTP2ResponseError, match=str(status)):
+        r.raise_for_status()
+
+
+@pytest.mark.parametrize("status", [200, 201, 204, 301, 302, 304])
+def test_2xx_3xx_does_not_raise(status: int) -> None:
+    h = _make_round_trip(b"", status=status)
+    r = HTTP2Response(h)
+    r.raise_for_status()  # must not raise
+
+
+def test_with_statement() -> None:
+    h = _make_round_trip(b"hi")
+    with HTTP2Response(h) as r:
+        assert r.read() == b"hi"
 
 
 # ---------------------------------------------------------------------------
@@ -244,82 +245,84 @@ class _BrokenFirstOpenPool(HTTP2ConnectionPool):
         return super()._open_socket(host, port)
 
 
-class TestRetry:
-    """`request_h2` retries idempotent methods on transient errors."""
+# `request_h2` retries idempotent methods on transient errors.
 
-    def test_no_retry_without_max_retries(self) -> None:
-        pool = _BrokenFirstOpenPool(insecure=True)
-        try:
-            client = _make_http_client(pool, host="never-resolves")
-            with pytest.raises(HTTP2Error, match="HTTP/2 connection failed"):
-                client.request_h2(
-                    "GET",
-                    "/",
-                    max_retries=0,
-                )
-        finally:
-            pool.close()
 
-    def test_get_retries_then_succeeds(self) -> None:
-        # The retry path needs the second attempt to actually succeed
-        # — we monkey-patch _open_socket to raise on the first call
-        # and succeed on the second. We point at an in-process
-        # H2TestServer so the test is deterministic (a live-server
-        # round trip plus transient-failure injection would be flaky
-        # -- the network error path is unit-level by nature).
-        from .servers import H2TestServer
+def test_no_retry_without_max_retries() -> None:
+    pool = _BrokenFirstOpenPool(insecure=True)
+    try:
+        client = _make_http_client(pool, host="never-resolves")
+        with pytest.raises(HTTP2Error, match="HTTP/2 connection failed"):
+            client.request_h2(
+                "GET",
+                "/",
+                max_retries=0,
+            )
+    finally:
+        pool.close()
 
-        with H2TestServer() as server:
-            real_open = HTTP2ConnectionPool._open_socket
-            calls = {"n": 0}
 
-            def flaky_open(self, host, port):  # type: ignore[no-untyped-def]
-                calls["n"] += 1
-                if calls["n"] == 1:
-                    raise HTTP2ConnectionPoolError("transient")
-                return real_open(self, host, port)
+def test_get_retries_then_succeeds() -> None:
+    # The retry path needs the second attempt to actually succeed
+    # — we monkey-patch _open_socket to raise on the first call
+    # and succeed on the second. We point at an in-process
+    # H2TestServer so the test is deterministic (a live-server
+    # round trip plus transient-failure injection would be flaky
+    # -- the network error path is unit-level by nature).
+    from .servers import H2TestServer
 
-            HTTP2ConnectionPool._open_socket = flaky_open  # type: ignore[method-assign]
-            try:
-                client = _make_http_client(
-                    HTTP2ConnectionPool(insecure=True),
-                    host="127.0.0.1",
-                    port=server.port,
-                )
-                handle = client.request_h2(
-                    "GET",
-                    "/get",
-                    max_retries=1,
-                    timeout=5.0,
-                )
-                assert handle.status_code == 200
-                assert calls["n"] == 2
-            finally:
-                HTTP2ConnectionPool._open_socket = real_open  # type: ignore[method-assign]
-
-    def test_post_does_not_retry_on_send_error(self) -> None:
-        # Even with max_retries > 0, POST must not auto-retry on a
-        # connection error (RFC 9110 §9.2.2).
-
+    with H2TestServer() as server:
         real_open = HTTP2ConnectionPool._open_socket
         calls = {"n": 0}
 
-        def always_fail(self, host, port):  # type: ignore[no-untyped-def]
+        def flaky_open(self, host, port):  # type: ignore[no-untyped-def]
             calls["n"] += 1
-            raise HTTP2ConnectionPoolError("never resolves")
+            if calls["n"] == 1:
+                raise HTTP2ConnectionPoolError("transient")
+            return real_open(self, host, port)
 
-        HTTP2ConnectionPool._open_socket = always_fail  # type: ignore[method-assign]
+        HTTP2ConnectionPool._open_socket = flaky_open  # type: ignore[method-assign]
         try:
             client = _make_http_client(
                 HTTP2ConnectionPool(insecure=True),
+                host="127.0.0.1",
+                port=server.port,
             )
-            with pytest.raises(HTTP2Error):
-                client.request_h2("POST", "/", body=b"x", max_retries=3)
-            # POST should NOT retry, so we must have made a single
-            # attempt (plus the one we count in the wrapper itself).
-            assert calls["n"] == 1
+            handle = client.request_h2(
+                "GET",
+                "/get",
+                max_retries=1,
+                timeout=5.0,
+            )
+            assert handle.status_code == 200
+            assert calls["n"] == 2
         finally:
             HTTP2ConnectionPool._open_socket = real_open  # type: ignore[method-assign]
+
+
+def test_post_does_not_retry_on_send_error() -> None:
+    # Even with max_retries > 0, POST must not auto-retry on a
+    # connection error (RFC 9110 §9.2.2).
+
+    real_open = HTTP2ConnectionPool._open_socket
+    calls = {"n": 0}
+
+    def always_fail(self, host, port):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        raise HTTP2ConnectionPoolError("never resolves")
+
+    HTTP2ConnectionPool._open_socket = always_fail  # type: ignore[method-assign]
+    try:
+        client = _make_http_client(
+            HTTP2ConnectionPool(insecure=True),
+        )
+        with pytest.raises(HTTP2Error):
+            client.request_h2("POST", "/", body=b"x", max_retries=3)
+        # POST should NOT retry, so we must have made a single
+        # attempt (plus the one we count in the wrapper itself).
+        assert calls["n"] == 1
+    finally:
+        HTTP2ConnectionPool._open_socket = real_open  # type: ignore[method-assign]
 
 
 def _make_http_client(

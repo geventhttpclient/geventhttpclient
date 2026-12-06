@@ -62,83 +62,85 @@ def _default_headers() -> list[tuple[str, str]]:
     return [("user-agent", "curl/8.5.0")]
 
 
-class TestLiveRoundTrip:
-    @pytest.mark.network
-    def test_get_returns_json_body(self) -> None:
-        sock = _connect_h2()
-        try:
-            session = HTTP2Session(sock)
-            handle = session.submit_request(
-                "GET",
-                "/get",
-                HTTPBIN_HOST,
-                headers=_default_headers(),
-            )
-            _drive_until_closed(session, handle)
-            assert handle.status_code == 200
-            assert b'"url"' in handle.body
-        finally:
-            sock.close()
+@pytest.mark.network
+def test_get_returns_json_body() -> None:
+    sock = _connect_h2()
+    try:
+        session = HTTP2Session(sock)
+        handle = session.submit_request(
+            "GET",
+            "/get",
+            HTTPBIN_HOST,
+            headers=_default_headers(),
+        )
+        _drive_until_closed(session, handle)
+        assert handle.status_code == 200
+        assert b'"url"' in handle.body
+    finally:
+        sock.close()
 
-    @pytest.mark.network
-    def test_post_request(self) -> None:
-        sock = _connect_h2()
-        try:
-            session = HTTP2Session(sock)
-            handle = session.submit_request(
-                "POST",
-                "/post",
-                HTTPBIN_HOST,
-                headers=_default_headers(),
-            )
-            _drive_until_closed(session, handle)
-            assert handle.status_code == 200
-            assert b'"form"' in handle.body
-            assert b'"data"' in handle.body
-        finally:
-            sock.close()
 
-    @pytest.mark.network
-    def test_concurrent_streams_over_one_connection(self) -> None:
-        """Two requests share one h2 session -- verifies the
-        sans-ink-out multiplexer against a real server."""
-        sock = _connect_h2()
-        try:
-            session = HTTP2Session(sock)
-            hdrs = _default_headers()
-            h1 = session.submit_request("GET", "/get", HTTPBIN_HOST, headers=hdrs)
-            h2 = session.submit_request("GET", "/get", HTTPBIN_HOST, headers=hdrs)
-            # Different stream ids because HTTP/2 increments client streams by 2.
-            assert h1.stream_id != h2.stream_id
-            _drive_until_closed(session, h1)
-            _drive_until_closed(session, h2)
-            assert h1.status_code == 200
-            assert h2.status_code == 200
-            # Bodies are NOT byte-identical because httpbingo echoes
-            # the request's ``X-Request-Start`` timestamp which differs
-            # per request. We assert on shape instead.
-            import json
+@pytest.mark.network
+def test_post_request() -> None:
+    sock = _connect_h2()
+    try:
+        session = HTTP2Session(sock)
+        handle = session.submit_request(
+            "POST",
+            "/post",
+            HTTPBIN_HOST,
+            headers=_default_headers(),
+        )
+        _drive_until_closed(session, handle)
+        assert handle.status_code == 200
+        assert b'"form"' in handle.body
+        assert b'"data"' in handle.body
+    finally:
+        sock.close()
 
-            for body, label in ((h1.body, "h1"), (h2.body, "h2")):
-                parsed = json.loads(body)
-                assert parsed["method"] == "GET"
-                assert parsed["url"].endswith("/get")
-                assert "origin" in parsed
-        finally:
-            sock.close()
 
-    @pytest.mark.network
-    def test_404_path_returns_404(self) -> None:
-        sock = _connect_h2()
-        try:
-            session = HTTP2Session(sock)
-            handle = session.submit_request(
-                "GET",
-                "/status/404",
-                HTTPBIN_HOST,
-                headers=_default_headers(),
-            )
-            _drive_until_closed(session, handle)
-            assert handle.status_code == 404
-        finally:
-            sock.close()
+@pytest.mark.network
+def test_concurrent_streams_over_one_connection() -> None:
+    """Two requests share one h2 session -- verifies the
+    sans-ink-out multiplexer against a real server."""
+    sock = _connect_h2()
+    try:
+        session = HTTP2Session(sock)
+        hdrs = _default_headers()
+        h1 = session.submit_request("GET", "/get", HTTPBIN_HOST, headers=hdrs)
+        h2 = session.submit_request("GET", "/get", HTTPBIN_HOST, headers=hdrs)
+        # Different stream ids because HTTP/2 increments client streams by 2.
+        assert h1.stream_id != h2.stream_id
+        _drive_until_closed(session, h1)
+        _drive_until_closed(session, h2)
+        assert h1.status_code == 200
+        assert h2.status_code == 200
+        # Bodies are NOT byte-identical because httpbingo echoes
+        # the request's ``X-Request-Start`` timestamp which differs
+        # per request. We assert on shape instead.
+        import json
+
+        for body, label in ((h1.body, "h1"), (h2.body, "h2")):
+            parsed = json.loads(body)
+            assert parsed["method"] == "GET"
+            assert parsed["url"].endswith("/get")
+            assert "origin" in parsed
+    finally:
+        sock.close()
+
+
+@pytest.mark.network
+def test_404_path_returns_404() -> None:
+    sock = _connect_h2()
+    try:
+        session = HTTP2Session(sock)
+        handle = session.submit_request(
+            "GET",
+            "/status/404",
+            HTTPBIN_HOST,
+            headers=_default_headers(),
+        )
+        _drive_until_closed(session, handle)
+        assert handle.status_code == 404
+    finally:
+        sock.close()
