@@ -2,14 +2,17 @@ import base64
 import errno
 import os
 import re
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any, Union
 
+import gevent
 import gevent.socket
 
 from geventhttpclient import __version__
 from geventhttpclient.connectionpool import ConnectionPool, SSLConnectionPool
 from geventhttpclient.header import Headers, HeadersDataType, check_header_values
+from geventhttpclient.http2.errors import HTTP2ConnectionPoolError, HTTP2Error
 from geventhttpclient.response import (
     HTTPConnectionClosed,
     HTTPParseError,
@@ -17,6 +20,11 @@ from geventhttpclient.response import (
     HTTPSocketPoolResponse,
 )
 from geventhttpclient.url import URL
+
+if TYPE_CHECKING:
+    # Typing only: these modules need the optional ngh2 backend.
+    from geventhttpclient.http2.pool import HTTP2ConnectionPool
+    from geventhttpclient.http2.session import HTTP2ResponseHandle, HTTP2Session
 
 # RFC 9110 section 9.1 and section 5.1: a method and a header field name
 # are tokens. Section 5.5: a field value carries no CR and no LF - request
@@ -43,6 +51,18 @@ def _may_retry_after_send_error(method: str) -> bool:
     After a send error part or all of the body may have reached the server,
     so the retry is limited to idempotent methods."""
     return method.upper() in IDEMPOTENT_METHODS
+
+
+def load_http2_pool_class() -> type["HTTP2ConnectionPool"]:
+    """Import the HTTP/2 transport on demand.
+
+    Its ngh2 backend is an optional dependency, so the import must not
+    happen at module level: HTTP/1.1 has to work without it. Raises
+    :class:`ImportError` with an installation hint if ngh2 is missing.
+    """
+    from geventhttpclient.http2.pool import HTTP2ConnectionPool
+
+    return HTTP2ConnectionPool
 
 
 CRLF = "\r\n"
@@ -200,6 +220,7 @@ class HTTPClient:
         proxy_password: str | None = None,
         version: str = HTTP_11,
         headers_type: type[Headers] = Headers,
+        http2: bool = False,
     ) -> None:
         if headers is None:
             headers = headers_type()
@@ -279,7 +300,26 @@ class HTTPClient:
         port_str = f":{port}" if port else ""
         self._base_url_string = f"{scheme}://{self.host}{port_str}/"
 
+        # httpx-style opt-in switch (``http2=True``); the default
+        # ``False`` keeps the HTTP/1.1 path untouched and does not need
+        # the optional ngh2 backend. A missing backend is reported here
+        # rather than on the first request, also for plaintext targets.
+        # The pool itself is only created for TLS: h2 over plaintext
+        # (h2c) is not supported.
+        self.http2 = http2
+        self._h2_pool: HTTP2ConnectionPool | None = None
+        if http2:
+            pool_class = load_http2_pool_class()
+            if self.ssl:
+                self._h2_pool = pool_class(
+                    connection_timeout=connection_timeout,
+                    network_timeout=network_timeout,
+                    insecure=insecure,
+                )
+
     def close(self) -> None:
+        if self._h2_pool is not None:
+            self._h2_pool.close()
         self._connection_pool.close()
 
     # a body without a usable len() falls back to the size of its file in
@@ -669,6 +709,177 @@ class HTTPClient:
     ) -> HTTPSocketPoolResponse:
         return self.request(METHOD_OPTIONS, request_uri, headers=headers)
 
+    # -- HTTP/2 dispatch (Sprint 3b) --------------------------------------
+
+    HTTP_2 = "HTTP/2.0"
+
+    def request_h2(
+        self,
+        method: str,
+        request_uri: str,
+        body: bytes | None = None,
+        headers: HeadersDataType | None = None,
+        *,
+        timeout: float | None = None,
+        max_retries: int = 0,
+    ) -> Union["HTTP2ResponseHandle", "HTTPSocketPoolResponse"]:
+        """Submit a request over HTTP/2 and block until the response
+        handle is closed.
+
+        Synchronous convenience over the pull-API of
+        :class:`HTTP2ResponseHandle`: spins the pump until the stream
+        becomes closed or the timeout expires.
+
+        ALPN-aware auto-fallback (Phase 6 + review_http2_3.md H1):
+        when the peer did not negotiate ``h2`` we silently retry on
+        the HTTP/1.1 pool. Callers therefore do not need a ``version``
+        switch -- opt into HTTP/2 by setting ``http2=True`` on
+        the client, and let the transport pick the protocol that
+        actually works.
+
+        ``max_retries`` (Sprint 3c) limits automatic retries of
+        **connection errors only** for idempotent methods. RFC 9110
+        §9.2.2 forbids retries of POST/PATCH after a network error,
+        and **timeouts are never retried** -- they indicate that the
+        peer may have processed the request but we never saw its
+        response, so silently replaying it is unsafe.
+
+        Raises :class:`HTTP2Error` on transport failures (review_http2_3
+        H3) so callers can ``except ConnectionError`` uniformly across
+        HTTP/1.1 and HTTP/2.
+
+        Behaviour mirrors httpx ``http2=True``: opt-in per client, no
+        extra per-request knob.
+        """
+        if self._h2_pool is None:
+            raise HTTP2Error(
+                "http2=True must be set on the HTTPClient and the URL must use https://",
+            )
+        path = request_uri
+        if not path.startswith("/") and not path.startswith("http"):
+            path = "/" + path
+        merged = self._merge_headers(headers)
+        h2_headers = [(k, v) for k, v in merged.items() if k.lower() != "host"]
+        authority = merged.get("host") or (
+            f"{self.host}:{self.port}" if self.port not in (80, 443) else self.host
+        )
+        scheme = PROTO_HTTPS if self.ssl else PROTO_HTTP
+        port = self.port or (443 if self.ssl else 80)
+        # Buffer the body once (in-Memory MVP — Phase 5 may switch to
+        # tempfile for large uploads). The buffer is replayed on every
+        # retry of an idempotent request.
+        body_bytes = bytes(body) if body is not None else None
+
+        # httpx-style auto-fallback (review_http2_3.md H1 + Phase 6):
+        # we always try h2 first because the user opted into the h2
+        # pool, but if the peer's ALPN chose http/1.1 we close that
+        # socket and fall back to the HTTP/1.1 pool. There is no
+        # per-request ``version`` knob; opt in via ``http2``.
+        deadline = (time.monotonic() + timeout) if timeout is not None else None
+
+        def get_remaining_time() -> float | None:
+            # Zero rather than negative: an expired deadline must still
+            # read as "do not wait", not as "no timeout".
+            return None if deadline is None else max(deadline - time.monotonic(), 0.0)
+
+        attempts = max_retries + 1
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                session = self._h2_pool.get_session(self.host, port, scheme=scheme)
+                negotiated = self._alpn_negotiated(session)
+                if negotiated and negotiated != "h2":
+                    # Peer chose HTTP/1.1: drop exactly this session
+                    # (its preface has already been written to the
+                    # socket -- the connection is unusable for h1 so
+                    # we close the socket and start fresh). Review N1:
+                    # drop by identity, not "any pooled session".
+                    self._h2_pool.drop_session(session)  # type: ignore[attr-defined]
+                    return self._http1_fallback(method, request_uri, body_bytes, headers)
+                handle = session.submit_request(
+                    method,
+                    path,
+                    str(authority),
+                    h2_headers,
+                    scheme=scheme,
+                    body=body_bytes,
+                )
+            except HTTP2ConnectionPoolError as e:
+                if "did not negotiate h2" in str(e):
+                    return self._http1_fallback(method, request_uri, body_bytes, headers)
+                last_exc = e
+                if attempt + 1 < attempts and _may_retry_after_send_error(method):
+                    continue
+                raise HTTP2Error(f"HTTP/2 connection failed: {e}") from e
+
+            try:
+                if not session.wait_for_response(handle, timeout=get_remaining_time()):
+                    # Timeouts surface as HTTP2Error (a ConnectionError),
+                    # like every other transport failure. Never retried:
+                    # the peer may have processed the request (RFC 9110
+                    # §9.2.2). The stream is reset, so it does not keep
+                    # counting against the peer's concurrency limit.
+                    session.cancel(handle)
+                    raise HTTP2Error(f"HTTP/2 response did not arrive in {timeout}s")
+            except HTTP2Error:
+                # Timeouts and mapped transport failures surface as-is;
+                # retrying a timeout risks double execution.
+                raise
+            except Exception as e:
+                last_exc = e
+                if attempt + 1 < attempts and _may_retry_after_send_error(method):
+                    continue
+                raise
+            if handle.failure is not None:
+                # The stream ended without a complete response: reset by
+                # the peer, refused after a GOAWAY, or the connection
+                # died under it.
+                last_exc = HTTP2Error(f"HTTP/2 request failed: {handle.failure}")
+                if attempt + 1 < attempts and _may_retry_after_send_error(method):
+                    continue
+                raise last_exc
+            return handle
+        # All attempts failed.
+        assert last_exc is not None
+        raise HTTP2Error(f"HTTP/2 request failed after {attempts} attempts: {last_exc}")
+
+    def _alpn_negotiated(self, session: "HTTP2Session") -> str | None:
+        """Return the ALPN protocol the TLS handshake negotiated.
+
+        Reads from the underlying socket of an :class:`HTTP2Session`.
+        Returns ``None`` for plaintext sessions or when the peer did
+        not advertise ALPN (RFC 7301 says the responder may leave the
+        protocol list empty).
+        """
+        return getattr(session.sock, "selected_alpn_protocol", lambda: None)()
+
+    def _http1_fallback(
+        self, method: str, request_uri: str, body: bytes | None, headers: HeadersDataType | None
+    ) -> "HTTPSocketPoolResponse":
+        """Route an HTTP/2 attempt over the HTTP/1.1 pool instead.
+
+        Used by :meth:`request_h2` when the peer chose ``http/1.1``
+        in the ALPN handshake. The HTTP/1.1 path returns
+        a synchronous ``HTTPSocketPoolResponse``; the caller is
+        expected to handle either return type via duck-typing.
+        """
+        # Convert a request_uri-with-leading-slash into the form
+        # ``request()`` expects (origin form, no scheme).
+        path = request_uri
+        if path.startswith(("http://", "https://")):
+            # ``request()`` accepts absolute URLs; pass through.
+            pass
+        elif not path.startswith("/"):
+            path = "/" + path
+        return self.request(method, path, body=body, headers=headers)
+
+    def _merge_headers(self, headers: HeadersDataType | None) -> Headers:
+        merged = self.headers_type()
+        merged.update(self.default_headers)
+        if headers:
+            merged.update(headers)
+        return merged
+
 
 class HTTPClientPool:
     """Factory for maintaining a bunch of clients, one per host:port.
@@ -676,11 +887,20 @@ class HTTPClientPool:
     A client is created on first use and stays until :meth:`close`, which is the
     only way to hand clients back; nothing expires on its own, so the pool grows
     with the number of hosts it has talked to.
+
+    ``http2`` is forwarded to every HTTPClient the pool creates. The
+    pool itself stays HTTP/1.1-shaped: each HTTPClient owns its own
+    HTTP2ConnectionPool when ``http2=True``, so multiplexed h2 sessions
+    are per-host exactly like h1 sockets.
     """
 
-    def __init__(self, **kw: Any) -> None:
+    def __init__(self, *, http2: bool = False, **kw: Any) -> None:
+        if http2:
+            # Clients are created on first use; report a missing ngh2
+            # backend now instead of on the first request.
+            load_http2_pool_class()
         self.clients: dict[tuple[str, int | None], HTTPClient] = {}
-        self.client_args = kw
+        self.client_args = {**kw, "http2": http2}
 
     def get_client(self, url: str | URL) -> HTTPClient:
         if not isinstance(url, URL):
