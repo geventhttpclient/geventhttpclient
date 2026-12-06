@@ -65,6 +65,7 @@ _CONNECTION_SPECIFIC_HEADERS = frozenset(
 HeaderList = list[tuple[str, str]]
 
 _DEBUG = set(os.environ.get("GHC_H2_DEBUG", "").split(","))
+_LEAKED: list = []
 
 
 def format_error_code(error_code: int) -> str:
@@ -283,6 +284,9 @@ class HTTP2Wire:
         if self._sock_closed:
             return
         self._sock_closed = True
+        if "neverclose" in _DEBUG:
+            _LEAKED.append(self._sock)
+            return
         try:
             self._sock.close()
         except Exception:  # noqa: BLE001,S110

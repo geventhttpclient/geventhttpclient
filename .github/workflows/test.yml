@@ -11,18 +11,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline, python: '3.14', select: "test_alpn"}
-          - {variant: baseline, python: '3.14', select: "test_pool"}
-          - {variant: baseline, python: '3.14', select: "test_request"}
-          - {variant: baseline, python: '3.14', select: "test_response"}
-          - {variant: baseline, python: '3.14', select: "test_session"}
-          - {variant: baseline, python: '3.14', select: "test_spec"}
-          - {variant: baseline, python: '3.14', select: "test_tls"}
-          - {variant: baseline, python: '3.14', select: "test_useragent"}
-          - {variant: baseline, python: '3.14', select: "not test_alpn"}
-          - {variant: baseline, python: '3.14', select: "not test_request"}
-          - {variant: baseline, python: '3.14', select: "not test_useragent"}
-          - {variant: baseline, python: '3.14', select: "not test_spec and not test_tls"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing"}
+          - {variant: neverclose, python: '3.14', select: "not test_nothing"}
+          - {variant: yieldafterclose, python: '3.14', select: "not test_nothing"}
+          - {variant: nopoll, python: '3.14', select: "not test_nothing"}
+          - {variant: neverclose, python: '3.15', select: "not test_nothing"}
+          - {variant: yieldafterclose, python: '3.15', select: "not test_nothing"}
     steps:
       - uses: actions/checkout@v6
         with:

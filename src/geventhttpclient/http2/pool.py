@@ -132,6 +132,12 @@ class HTTP2ConnectionPool:
                     return session
                 del self._sessions[key]
                 self._retire(session)
+                import os
+
+                import gevent
+
+                if "yieldafterclose" in os.environ.get("GHC_H2_DEBUG", ""):
+                    gevent.sleep(0.01)
             try:
                 sock = self._open_socket(host, port)
             except HTTP2NotNegotiatedError:
