@@ -11,10 +11,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {label: pageheap-all, select: "not test_nothing"}
-          - {label: pageheap-failures-only, select: "test_session_failures"}
-          - {label: pageheap-interrupted-only, select: "test_interrupted_write_breaks_the_session or test_lost_connection"}
-          - {label: pageheap-without-interrupted, select: "not test_interrupted_write_breaks_the_session"}
+          - {label: fixed-pageheap, pageheap: true, kind: tests, iterations: 6}
+          - {label: fixed-normal-heap-1, pageheap: false, kind: tests, iterations: 30}
+          - {label: fixed-normal-heap-2, pageheap: false, kind: tests, iterations: 30}
+          - {label: gevent-unstarted-pageheap, pageheap: true, kind: script, mode: unstarted}
+          - {label: gevent-closed-pageheap, pageheap: true, kind: script, mode: closed}
+          - {label: gevent-unstarted-monkey-pageheap, pageheap: true, kind: script-monkey, mode: unstarted}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -28,17 +30,29 @@ jobs:
       - name: Install project and dependencies
         run: uv sync
       - name: Enable full page heap for python.exe
+        if: ${{ matrix.pageheap }}
         shell: cmd
         run: |
           reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\python.exe" /v GlobalFlag /t REG_DWORD /d 0x02000000 /f
           reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\python.exe" /v PageHeapFlags /t REG_DWORD /d 0x3 /f
-      - name: Run the HTTP/2 tests with the page heap
+      - name: Run the gevent script
+        if: ${{ matrix.kind == 'script' }}
         shell: bash
         run: |
-          for i in $(seq 1 6); do
+          for i in 1 2 3; do .venv/Scripts/python.exe -X faulthandler debug/gevent_timeout.py ${{ matrix.mode }}; done
+      - name: Run the gevent script monkey patched
+        if: ${{ matrix.kind == 'script-monkey' }}
+        shell: bash
+        run: |
+          for i in 1 2 3; do .venv/Scripts/python.exe -X faulthandler -c "import gevent.monkey; gevent.monkey.patch_all(); import sys, runpy; sys.argv=['x','${{ matrix.mode }}']; runpy.run_path('debug/gevent_timeout.py', run_name='__main__')"; done
+      - name: Run the HTTP/2 tests
+        if: ${{ matrix.kind == 'tests' }}
+        shell: bash
+        run: |
+          for i in $(seq 1 ${{ matrix.iterations }}); do
             echo "=== iteration $i"
             rc=0
-            .venv/Scripts/python.exe -X faulthandler -m pytest tests/http2 -m "not network" -v -p no:cacheprovider -k "${{ matrix.select }}" > out.txt 2>&1 || rc=$?
+            .venv/Scripts/python.exe -X faulthandler -m pytest tests/http2 -m "not network" -v -p no:cacheprovider > out.txt 2>&1 || rc=$?
             (grep -a " passed\| failed" out.txt || true) | tail -1
             if grep -aq "fatal exception" out.txt || { [ "$rc" != "0" ] && [ "$rc" != "1" ]; }; then
               echo "CRASH in iteration $i (exit code $rc)"
