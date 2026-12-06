@@ -328,10 +328,14 @@ def test_interrupted_write_breaks_the_session() -> None:
 
     def interrupted(data: bytes) -> None:
         sendall(data[: len(data) // 2])
-        raise gevent.Timeout(0.1)
+        # What a kill does to the greenlet. Not ``raise gevent.Timeout(...)``:
+        # a Timeout that is created without being started and closed
+        # leaves a dangling timer handle in gevent's libuv loop, which
+        # corrupts the heap on Windows (gevent 26.9).
+        raise gevent.GreenletExit
 
     exchange.client_sock.sendall = interrupted  # type: ignore[method-assign]
-    with pytest.raises(gevent.Timeout):
+    with pytest.raises(gevent.GreenletExit):
         exchange.session.submit_request("GET", "/", "example.com")
 
     assert exchange.session.is_broken
