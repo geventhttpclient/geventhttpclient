@@ -799,8 +799,7 @@ def test_elapsed_and_cookies_of_a_read_response():
 # the parameters of httpx that geventhttpclient.httpx does not take, with the reason
 _MISSING_PARAMETERS = {
     "cert": "deprecated in httpx; a client certificate goes into the ssl_options of the engine",
-    "http1": "the engine speaks HTTP/1.1 only",
-    "http2": "the engine speaks HTTP/1.1 only",
+    "http1": "the engine always speaks HTTP/1.1",
     "mounts": "the engine is the only transport",
     "transport": "the engine is the only transport",
     "limits": "the engine limits the connections per host, with its concurrency option",

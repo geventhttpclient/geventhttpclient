@@ -4,7 +4,8 @@
 that the engine can support, with the signatures and the behaviour of
 httpx: the module functions, ``Client``, ``Response``, ``codes``,
 ``Timeout``, ``BasicAuth`` and the exceptions. Concurrency comes from
-gevent, not from asyncio. The names the engine cannot support, like
+gevent, not from asyncio. HTTP/2 is available with ``Client(http2=True)``
+and the optional ngh2 package. The names the engine cannot support, like
 ``AsyncClient``, the transports or ``URL``, are not there; the README lists
 them with the other differences.
 """
