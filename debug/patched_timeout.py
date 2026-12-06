@@ -15,6 +15,8 @@ module add timeouts to arbitrary code.
 """
 from __future__ import absolute_import, print_function, division
 
+from math import isnan
+
 from gevent._compat import string_types
 from gevent._util import _NONE
 
@@ -217,6 +219,12 @@ class Timeout(BaseException):
     def __init__(self, seconds=None, exception=None, ref=True, priority=-1,
                  _one_shot=False):
         BaseException.__init__(self)
+        if seconds is not None:
+            # Report a value that is not a number now, as creating the
+            # timer here used to do, and not only once the timeout is
+            # started. This is the conversion the timer performs:
+            # anything that can be converted to a C double is accepted.
+            isnan(seconds)
         self.seconds = seconds
         self.exception = exception
         self._one_shot = _one_shot

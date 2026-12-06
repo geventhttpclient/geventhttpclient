@@ -233,6 +233,22 @@ class TestNativeTimerLifetime(greentest.TestCase):
             raise gevent.Timeout(SHOULD_EXPIRE)
         self.assertAllTimersClosed(0)
 
+    def test_invalid_seconds_rejected_on_creation(self):
+        self.ignore_timers_so_far()
+        for seconds in 'abc', b'1', [1], object():
+            with self.assertRaises(TypeError):
+                gevent.Timeout(seconds)
+        self.assertAllTimersClosed(0)
+
+    def test_numbers_accepted_on_creation(self):
+        self.ignore_timers_so_far()
+        from decimal import Decimal
+        from fractions import Fraction
+        for seconds in 1, 0.5, True, Decimal('0.5'), Fraction(1, 2), -1:
+            timeout = gevent.Timeout(seconds)
+            self.assertEqual(seconds, timeout.seconds)
+        self.assertAllTimersClosed(0)
+
     def test_cancelled_never_closed(self):
         self.ignore_timers_so_far()
         timeout = gevent.Timeout(SHOULD_NOT_EXPIRE)
