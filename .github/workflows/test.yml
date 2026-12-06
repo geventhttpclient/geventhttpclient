@@ -11,10 +11,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline, python: '3.14', select: "not test_session_is_replaced_when_the_server_went_away"}
-          - {variant: baseline, python: '3.15', select: "not test_session_is_replaced_when_the_server_went_away"}
-          - {variant: baseline, python: '3.14', select: "test_session_is_replaced_when_the_server_went_away or test_authority or test_path or test_bodies"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing"}
+          - {variant: baseline, python: '3.14', select: "test_alpn"}
+          - {variant: baseline, python: '3.14', select: "test_pool"}
+          - {variant: baseline, python: '3.14', select: "test_request"}
+          - {variant: baseline, python: '3.14', select: "test_response"}
+          - {variant: baseline, python: '3.14', select: "test_session"}
+          - {variant: baseline, python: '3.14', select: "test_spec"}
+          - {variant: baseline, python: '3.14', select: "test_tls"}
+          - {variant: baseline, python: '3.14', select: "test_useragent"}
+          - {variant: baseline, python: '3.14', select: "not test_alpn"}
+          - {variant: baseline, python: '3.14', select: "not test_request"}
+          - {variant: baseline, python: '3.14', select: "not test_useragent"}
+          - {variant: baseline, python: '3.14', select: "not test_spec and not test_tls"}
     steps:
       - uses: actions/checkout@v6
         with:
