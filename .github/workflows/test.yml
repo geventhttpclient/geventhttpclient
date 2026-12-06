@@ -4,25 +4,21 @@ on: [push]
 
 jobs:
   windows-debug:
-    name: ${{ matrix.variant }} py${{ matrix.python }} gc=${{ matrix.gc }}
+    name: ${{ matrix.variant }} py${{ matrix.python }} ${{ matrix.select }} goaway=${{ matrix.goaway }}
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_alpn"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_pool"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_request"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_response"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_session.py"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_session_concurrent"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_session_failures"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_spec"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_tls"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_useragent"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_idle_session,test_busy_session"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_session_failures,test_session.py,test_session_concurrent,test_pool,test_response"}
+          - {variant: baseline, python: '3.14', select: "not test_idle_session_notices_goaway_before_reuse", gc: "", goaway: ""}
+          - {variant: baseline, python: '3.14', select: "not test_idle_session_notices_goaway_before_reuse", gc: "", goaway: ""}
+          - {variant: baseline, python: '3.14', select: "not test_idle_session_notices_closed_connection_before_reuse", gc: "", goaway: ""}
+          - {variant: baseline, python: '3.14', select: "not test_busy_session_is_not_polled", gc: "", goaway: ""}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "", goaway: "poolclose"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "", goaway: "collect"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "", goaway: "poolclose,collect"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "", goaway: ""}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -40,6 +36,7 @@ jobs:
         env:
           GHC_H2_DEBUG: ${{ matrix.variant }}
           GHC_GC: ${{ matrix.gc }}
+          GHC_GOAWAY: ${{ matrix.goaway }}
         run: |
           # Test failures (exit code 1) are expected for the variants; only a
           # crash of the interpreter counts.

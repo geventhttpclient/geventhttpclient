@@ -424,6 +424,15 @@ def test_idle_session_notices_goaway_before_reuse() -> None:
     replacement = pool.get_session("example.com", 443)
     assert replacement is not session
     assert session.sock._closed  # type: ignore[attr-defined]
+    import gc
+    import os
+
+    mode = os.environ.get("GHC_GOAWAY", "")
+    if "poolclose" in mode:
+        pool.close()
+    if "collect" in mode:
+        del pool, session, replacement, server, server_sock, sockets, events, outbound
+        gc.collect()
 
 
 def test_idle_session_notices_closed_connection_before_reuse() -> None:
