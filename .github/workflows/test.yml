@@ -11,14 +11,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline, python: '3.15'}
-          - {variant: notimeout, python: '3.15'}
-          - {variant: nopoll, python: '3.15'}
-          - {variant: smallwindow, python: '3.15'}
-          - {variant: noclose, python: '3.15'}
-          - {variant: "notimeout,nopoll,smallwindow,noclose", python: '3.15'}
           - {variant: baseline, python: '3.14'}
-          - {variant: baseline, python: '3.13'}
+          - {variant: pollselect, python: '3.14'}
+          - {variant: polltimeoutrecv, python: '3.14'}
+          - {variant: pollnoflush, python: '3.14'}
+          - {variant: "pollselect,pollnoflush", python: '3.14'}
+          - {variant: nopoll, python: '3.14'}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -38,7 +36,7 @@ jobs:
         run: |
           # Test failures (exit code 1) are expected for the variants; only a
           # crash of the interpreter counts.
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
             echo "=== iteration $i"
             rc=0
             uv run pytest tests/http2 -m "not network" -q -p no:cacheprovider > out.txt 2>&1 || rc=$?

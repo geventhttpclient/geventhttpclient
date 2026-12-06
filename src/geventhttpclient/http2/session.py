@@ -631,15 +631,30 @@ class HTTP2Session(HTTP2Wire):
         if not self._recv_lock.acquire(blocking=False):
             return  # a greenlet is reading, the session is up to date
         try:
-            socket_timeout = self._sock.gettimeout()
-            # Non-blocking, so no other greenlet runs in between.
-            self._sock.settimeout(0)
-            try:
-                while self._receive_once(should_flush=False):
+            if "pollselect" in _DEBUG or "polltimeoutrecv" in _DEBUG:
+                import select
+
+                pending = getattr(self._sock, "pending", lambda: 0)()
+                try:
+                    readable = bool(select.select([self._sock], [], [], 0.0)[0])
+                except (OSError, ValueError, TypeError):
+                    readable = True
+                if not pending and not readable:
+                    return
+            if "polltimeoutrecv" in _DEBUG:
+                while self._receive_once(recv_timeout=0.05, should_flush=False):
                     pass
-            finally:
-                self._sock.settimeout(socket_timeout)
-            self.flush_outbound()
+            else:
+                socket_timeout = self._sock.gettimeout()
+                # Non-blocking, so no other greenlet runs in between.
+                self._sock.settimeout(0)
+                try:
+                    while self._receive_once(should_flush=False):
+                        pass
+                finally:
+                    self._sock.settimeout(socket_timeout)
+            if "pollnoflush" not in _DEBUG:
+                self.flush_outbound()
         except HTTP2WireError:
             pass  # latched; ``is_usable`` reports it
         finally:
