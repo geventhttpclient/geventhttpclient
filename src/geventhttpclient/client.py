@@ -12,7 +12,15 @@ import gevent.socket
 from geventhttpclient import __version__
 from geventhttpclient.connectionpool import ConnectionPool, SSLConnectionPool
 from geventhttpclient.header import Headers, HeadersDataType, check_header_values
-from geventhttpclient.http2.errors import HTTP2ConnectionPoolError, HTTP2Error
+from geventhttpclient.http2.errors import (
+    REFUSED_STREAM,
+    HTTP2ConnectionPoolError,
+    HTTP2Error,
+    HTTP2NotNegotiatedError,
+    HTTP2SessionClosingError,
+    HTTP2TimeoutError,
+    HTTP2WireError,
+)
 from geventhttpclient.response import (
     HTTPConnectionClosed,
     HTTPParseError,
@@ -24,7 +32,7 @@ from geventhttpclient.url import URL
 if TYPE_CHECKING:
     # Typing only: these modules need the optional ngh2 backend.
     from geventhttpclient.http2.pool import HTTP2ConnectionPool
-    from geventhttpclient.http2.session import HTTP2ResponseHandle, HTTP2Session
+    from geventhttpclient.http2.session import HTTP2ResponseHandle
 
 # RFC 9110 section 9.1 and section 5.1: a method and a header field name
 # are tokens. Section 5.5: a field value carries no CR and no LF - request
@@ -51,6 +59,11 @@ def _may_retry_after_send_error(method: str) -> bool:
     After a send error part or all of the body may have reached the server,
     so the retry is limited to idempotent methods."""
     return method.upper() in IDEMPOTENT_METHODS
+
+
+# How often a request that the peer provably did not process is sent
+# again on a fresh connection, on top of ``max_retries``.
+_MAX_UNPROCESSED_RETRIES = 2
 
 
 def load_http2_pool_class() -> type["HTTP2ConnectionPool"]:
@@ -318,7 +331,17 @@ class HTTPClient:
                     insecure=insecure,
                     ssl_options=ssl_options,
                     ssl_context_factory=ssl_context_factory,
+                    disable_ipv6=disable_ipv6,
                 )
+                h1_context = getattr(self._connection_pool, "ssl_context", None)
+                if self._h2_pool.ssl_context is h1_context:
+                    # The two pools offer different protocols via ALPN,
+                    # which is a property of the context. Sharing one
+                    # would make HTTP/1.1 connections negotiate ``h2``.
+                    raise ValueError(
+                        "ssl_context_factory must return a new SSLContext on every call "
+                        "when http2=True"
+                    )
 
     @property
     def has_http2_transport(self) -> bool:
@@ -720,8 +743,6 @@ class HTTPClient:
 
     # -- HTTP/2 dispatch ---------------------------------------------------
 
-    HTTP_2 = "HTTP/2.0"
-
     def request_h2(
         self,
         method: str,
@@ -730,59 +751,48 @@ class HTTPClient:
         headers: HeadersDataType | None = None,
         *,
         timeout: float | None = None,
+        idle_timeout: float | None = None,
         max_retries: int = 0,
     ) -> Union["HTTP2ResponseHandle", "HTTPSocketPoolResponse"]:
-        """Submit a request over HTTP/2 and block until the response
-        handle is closed.
+        """Submit a request over HTTP/2 and block until the response is
+        complete.
 
-        Synchronous convenience over
-        :meth:`HTTP2Session.wait_for_response`: waits until the stream
-        is closed or the timeout expires.
+        Returns the :class:`HTTP2ResponseHandle` holding the response.
+        If the peer did not negotiate ``h2`` via ALPN, the request goes
+        out over the HTTP/1.1 pool instead and the result is an
+        ``HTTPSocketPoolResponse``, so callers need no ``version``
+        switch: opt into HTTP/2 with ``http2=True`` on the client and
+        let the transport pick the protocol that works.
 
-        ALPN-aware auto-fallback:
-        when the peer did not negotiate ``h2`` we silently retry on
-        the HTTP/1.1 pool. Callers therefore do not need a ``version``
-        switch -- opt into HTTP/2 by setting ``http2=True`` on
-        the client, and let the transport pick the protocol that
-        actually works.
+        ``timeout`` limits the whole exchange, ``idle_timeout`` the time
+        without progress on the stream (what the socket timeout is for
+        HTTP/1.1); both in seconds, both optional. A timeout raises
+        :class:`HTTP2TimeoutError` and is never retried: the peer may
+        have processed the request.
 
-        ``max_retries`` limits automatic retries of
-        **connection errors only** for idempotent methods. RFC 9110
-        §9.2.2 forbids retries of POST/PATCH after a network error,
-        and **timeouts are never retried** -- they indicate that the
-        peer may have processed the request but we never saw its
-        response, so silently replaying it is unsafe.
+        ``max_retries`` limits automatic retries after connection
+        errors, for idempotent methods only (RFC 9110 §9.2.2). A request
+        the peer provably did not process (refused stream, connection
+        already shutting down) is sent again on a fresh connection
+        whatever the method (RFC 9113 §8.7).
 
-        Raises :class:`HTTP2Error` on transport failures, so callers
-        can ``except ConnectionError`` uniformly across HTTP/1.1 and
-        HTTP/2.
-
-        Behaviour mirrors httpx ``http2=True``: opt-in per client, no
-        extra per-request knob.
+        Raises :class:`HTTP2Error`, a :class:`ConnectionError`, on
+        HTTP/2 transport failures. Failures to connect or to complete
+        the TLS handshake surface as on the HTTP/1.1 path.
         """
         if self._h2_pool is None:
             raise HTTP2Error(
                 "HTTP/2 needs http2=True on the HTTPClient, an https:// URL and no proxy",
             )
-        path = request_uri
-        if not path.startswith("/") and not path.startswith("http"):
-            path = "/" + path
+        path = self._compose_h2_path(method, request_uri)
         merged = self._merge_headers(headers)
-        h2_headers = [(k, v) for k, v in merged.items() if k.lower() != "host"]
-        authority = merged.get("host") or (
-            f"{self.host}:{self.port}" if self.port not in (80, 443) else self.host
-        )
+        authority = self._compose_h2_authority(merged)
+        h2_headers = self._compose_h2_headers(merged)
         scheme = PROTO_HTTPS if self.ssl else PROTO_HTTP
         port = self.port or (443 if self.ssl else 80)
         # Buffer the body once, in memory. The buffer is replayed on
-        # every retry of an idempotent request.
+        # every retry.
         body_bytes = bytes(body) if body is not None else None
-
-        # httpx-style auto-fallback:
-        # we always try h2 first because the user opted into the h2
-        # pool, but if the peer's ALPN chose http/1.1 we close that
-        # socket and fall back to the HTTP/1.1 pool. There is no
-        # per-request ``version`` knob; opt in via ``http2``.
         deadline = (time.monotonic() + timeout) if timeout is not None else None
 
         def get_remaining_time() -> float | None:
@@ -790,76 +800,115 @@ class HTTPClient:
             # read as "do not wait", not as "no timeout".
             return None if deadline is None else max(deadline - time.monotonic(), 0.0)
 
-        attempts = max_retries + 1
-        last_exc: Exception | None = None
-        for attempt in range(attempts):
+        retries_left = max_retries if _may_retry_after_send_error(method) else 0
+        unprocessed_retries_left = _MAX_UNPROCESSED_RETRIES
+        while True:
+            is_unprocessed = False
             try:
                 session = self._h2_pool.get_session(self.host, port, scheme=scheme)
-                negotiated = self._alpn_negotiated(session)
-                if negotiated and negotiated != "h2":
-                    # Peer chose HTTP/1.1: drop exactly this session
-                    # (its preface has already been written to the
-                    # socket -- the connection is unusable for h1 so
-                    # we close the socket and start fresh). Dropped by
-                    # identity, not "any pooled session".
-                    self._h2_pool.drop_session(session)  # type: ignore[attr-defined]
-                    return self._http1_fallback(method, request_uri, body_bytes, headers)
                 handle = session.submit_request(
-                    method,
-                    path,
-                    str(authority),
-                    h2_headers,
-                    scheme=scheme,
-                    body=body_bytes,
+                    method, path, authority, h2_headers, scheme=scheme, body=body_bytes
                 )
-            except HTTP2ConnectionPoolError as e:
-                if "did not negotiate h2" in str(e):
-                    return self._http1_fallback(method, request_uri, body_bytes, headers)
-                last_exc = e
-                if attempt + 1 < attempts and _may_retry_after_send_error(method):
-                    continue
-                raise HTTP2Error(f"HTTP/2 connection failed: {e}") from e
-
-            try:
-                if not session.wait_for_response(handle, timeout=get_remaining_time()):
-                    # Timeouts surface as HTTP2Error (a ConnectionError),
-                    # like every other transport failure. Never retried:
-                    # the peer may have processed the request (RFC 9110
-                    # §9.2.2). The stream is reset, so it does not keep
-                    # counting against the peer's concurrency limit.
+            except HTTP2NotNegotiatedError:
+                # httpx-style auto-fallback: the peer's ALPN chose
+                # HTTP/1.1.
+                return self._http1_fallback(method, request_uri, body_bytes, headers)
+            except HTTP2SessionClosingError as e:
+                # The session went away between the pool's check and
+                # the submission; nothing was sent.
+                error: Exception = e
+                is_unprocessed = True
+            except (HTTP2ConnectionPoolError, HTTP2WireError) as e:
+                error = e
+            else:
+                try:
+                    is_done = session.wait_for_response(
+                        handle, timeout=get_remaining_time(), idle_timeout=idle_timeout
+                    )
+                except HTTP2WireError as e:
+                    error = e
+                except BaseException:
+                    # ``gevent.Timeout`` or a kill: the caller is gone,
+                    # the stream must not linger and count against the
+                    # peer's concurrency limit.
                     session.cancel(handle)
-                    raise HTTP2Error(f"HTTP/2 response did not arrive in {timeout}s")
-            except HTTP2Error:
-                # Timeouts and mapped transport failures surface as-is;
-                # retrying a timeout risks double execution.
-                raise
-            except Exception as e:
-                last_exc = e
-                if attempt + 1 < attempts and _may_retry_after_send_error(method):
-                    continue
-                raise
-            if handle.failure is not None:
-                # The stream ended without a complete response: reset by
-                # the peer, refused after a GOAWAY, or the connection
-                # died under it.
-                last_exc = HTTP2Error(f"HTTP/2 request failed: {handle.failure}")
-                if attempt + 1 < attempts and _may_retry_after_send_error(method):
-                    continue
-                raise last_exc
-            return handle
-        # All attempts failed.
-        assert last_exc is not None
-        raise HTTP2Error(f"HTTP/2 request failed after {attempts} attempts: {last_exc}")
+                    raise
+                else:
+                    if not is_done:
+                        session.cancel(handle)
+                        waited = timeout if idle_timeout is None else idle_timeout
+                        raise HTTP2TimeoutError(f"HTTP/2 response did not arrive in {waited}s")
+                    if handle.failure is None:
+                        return handle
+                    error = HTTP2Error(handle.failure)
+                    is_unprocessed = handle.error_code == REFUSED_STREAM
 
-    def _alpn_negotiated(self, session: "HTTP2Session") -> str | None:
-        """Return the ALPN protocol the TLS handshake negotiated.
+            if is_unprocessed and unprocessed_retries_left > 0:
+                unprocessed_retries_left -= 1
+                continue
+            if retries_left > 0:
+                retries_left -= 1
+                continue
+            raise HTTP2Error(f"HTTP/2 request failed: {error}") from error
 
-        Reads from the underlying socket of an :class:`HTTP2Session`.
-        Returns ``None`` for plaintext sessions or when the peer did
-        not advertise ALPN (RFC 7301 says the responder may leave the
-        protocol list empty).
+    def _compose_h2_path(self, method: str, request_uri: str) -> str:
+        """Validate method and target like the HTTP/1.1 path does and
+        return the value for ``:path``."""
+        if not isinstance(method, str) or not _TOKEN_RE.fullmatch(method):
+            raise ValueError(f"invalid HTTP method {method!r}")
+        if not isinstance(request_uri, str) or not _REQUEST_TARGET_RE.fullmatch(request_uri):
+            raise ValueError(f"invalid request URI {request_uri!r}")
+        if request_uri.startswith(("http://", "https://")):
+            # ``:path`` is origin-form; scheme and authority have their
+            # own pseudo-headers.
+            request_uri = URL(request_uri).request_uri
+        if request_uri.startswith("//"):
+            raise ValueError(
+                f"invalid request URI {request_uri!r}: protocol-relative targets are not origin-form"
+            )
+        if not request_uri.startswith("/"):
+            request_uri = "/" + request_uri
+        return request_uri
+
+    def _compose_h2_authority(self, merged: Headers) -> str:
+        """Return ``:authority``: the Host header if there is one, else
+        host and port of the client."""
+        host_values = merged.getlist(HEADER_HOST)
+        if host_values:
+            authority = str(host_values[0])
+            if not _FIELD_VALUE_RE.fullmatch(authority):
+                raise ValueError(f"invalid value for header field 'Host': {authority!r}")
+            return authority
+        authority = self.host
+        # IPv6 addresses require square brackets.
+        if ":" in authority and not authority.startswith("["):
+            authority = "[" + authority + "]"
+        if self.port not in (80, 443):
+            authority += HOST_PORT_SEP + str(self.port)
+        return authority
+
+    def _compose_h2_headers(self, merged: Headers) -> list[tuple[str, str]]:
+        """Validate the header fields like the HTTP/1.1 path does.
+
+        The protocol engine sends what it is given. A CR, LF or NUL in a
+        field would be harmless on an HTTP/2 connection itself, but turn
+        into header injection or request smuggling behind a front end
+        that forwards the request as HTTP/1.1.
         """
-        return getattr(session.sock, "selected_alpn_protocol", lambda: None)()
+        fields: list[tuple[str, str]] = []
+        for field, value in merged.items():
+            if not isinstance(field, str) or not _TOKEN_RE.fullmatch(field):
+                raise ValueError(f"invalid header field name {field!r}")
+            if value is None:
+                raise TypeError(f"Header value must be str or bytes, not NoneType: {field!r}")
+            if field.lower() == "host":
+                continue  # carried by :authority
+            value = str(value)
+            if not _FIELD_VALUE_RE.fullmatch(value):
+                raise ValueError(f"invalid value for header field {field!r}: {value!r}")
+            # RFC 9113 §8.2.1: no leading or trailing whitespace.
+            fields.append((field, value.strip(" \t")))
+        return fields
 
     def _http1_fallback(
         self, method: str, request_uri: str, body: bytes | None, headers: HeadersDataType | None

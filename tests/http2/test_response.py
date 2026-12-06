@@ -196,6 +196,25 @@ def test_iter_lines_splits_on_newlines() -> None:
     assert lines == [b"alpha", b"beta", b"gamma"]
 
 
+@pytest.mark.parametrize(
+    ("body", "lines"),
+    [
+        (b"a\nb\r\nc", [b"a", b"b", b"c"]),
+        (b"a\rb\nc\r\n", [b"a", b"b", b"c"]),
+        (b"a\n\nb", [b"a", b"", b"b"]),
+        (b"", []),
+    ],
+)
+def test_iter_lines_handles_mixed_newlines(body: bytes, lines: list[bytes]) -> None:
+    assert list(HTTP2Response(_make_round_trip(body)).iter_lines()) == lines
+
+
+def test_read_with_negative_size_returns_everything() -> None:
+    r = HTTP2Response(_make_round_trip(b"0123456789"))
+    assert r.read(2) == b"01"
+    assert r.read(-1) == b"23456789"
+
+
 def test_json_body() -> None:
     h = _make_round_trip(b'{"key":"value","n":1}')
     r = HTTP2Response(h)
@@ -252,7 +271,7 @@ def test_no_retry_without_max_retries() -> None:
     pool = _BrokenFirstOpenPool(insecure=True)
     try:
         client = _make_http_client(pool, host="never-resolves")
-        with pytest.raises(HTTP2Error, match="HTTP/2 connection failed"):
+        with pytest.raises(HTTP2Error, match="simulated transient failure"):
             client.request_h2(
                 "GET",
                 "/",

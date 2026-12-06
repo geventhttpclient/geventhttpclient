@@ -19,9 +19,14 @@ The tests verify:
 * A non-TLS scheme does not enter the h2 path.
 """
 
+import io
+import time
+
+import gevent
 import pytest
 
-from geventhttpclient.useragent import UserAgent
+from geventhttpclient import Session, httpx
+from geventhttpclient.useragent import BadStatusCode, RetriesExceeded, UserAgent
 
 from .servers import H2ServerConfig, H2TestServer
 
@@ -150,3 +155,137 @@ def test_connection_refused_raises() -> None:
             ua.urlopen("https://127.0.0.1:1/", method="GET")
     finally:
         ua.close()
+
+
+# What the requests- and httpx-like surfaces use from a response, beyond
+# status and body. The HTTP/2 response object has to supply all of it.
+
+
+def _status_from_path(method: str, path: str, headers, body: bytes) -> dict[str, object]:
+    """Answer ``/<status>`` with that status; ``/redirect`` leads to ``/200``."""
+    if path == "/redirect":
+        return {
+            "status": 302,
+            "headers": [("location", "/200"), ("set-cookie", "seen=yes; Path=/")],
+            "body": b"",
+        }
+    cookie = dict(headers).get("cookie", "")
+    return {
+        "status": int(path.strip("/")),
+        "headers": [("content-type", "text/plain")],
+        "body": f"status page, cookie={cookie}".encode(),
+    }
+
+
+@pytest.fixture
+def status_server():
+    with H2TestServer(config=H2ServerConfig(handler=_status_from_path)) as server:
+        yield f"https://localhost:{server.port}"
+
+
+def test_error_status_raises_bad_status_code(status_server) -> None:
+    ua = UserAgent(http2=True, insecure=True)
+    try:
+        with pytest.raises(BadStatusCode) as excinfo:
+            ua.urlopen(f"{status_server}/404")
+        assert excinfo.value.code == 404
+        # The conversation log is built from the HTTP/2 response.
+        assert "GET /404 HTTP/2" in excinfo.value.http_log
+        assert "HTTP/2 404" in excinfo.value.http_log
+    finally:
+        ua.close()
+
+
+def test_debug_stream_logs_the_conversation(status_server) -> None:
+    ua = UserAgent(http2=True, insecure=True)
+    log = io.StringIO()
+    try:
+        ua.urlopen(f"{status_server}/200", debug_stream=log)
+        assert "GET /200 HTTP/2" in log.getvalue()
+    finally:
+        ua.close()
+
+
+def test_requests_surface_on_http2(status_server) -> None:
+    with Session(http2=True, insecure=True) as session:
+        ok = session.get(f"{status_server}/200")
+        assert ok.ok
+        assert ok.reason == ""  # HTTP/2 has no reason phrase
+        ok.raise_for_status()
+
+        missing = session.get(f"{status_server}/404")
+        assert missing.status_code == 404
+        with pytest.raises(BadStatusCode, match="404") as excinfo:
+            missing.raise_for_status()
+        assert excinfo.value.response is missing
+
+
+def test_httpx_surface_on_http2(status_server) -> None:
+    with httpx.Client(http2=True, insecure=True) as client:
+        ok = client.get(f"{status_server}/200")
+        assert ok.http_version == "HTTP/2"
+        ok.raise_for_status()
+
+        missing = client.get(f"{status_server}/500")
+        with pytest.raises(httpx.HTTPStatusError):
+            missing.raise_for_status()
+
+
+def test_redirect_and_cookies_on_http2(status_server) -> None:
+    with Session(http2=True, insecure=True) as session:
+        response = session.get(f"{status_server}/redirect")
+        assert response.status_code == 200
+        assert [r.status_code for r in response.history] == [302]
+        # The cookie set by the redirect was stored and sent along.
+        assert [(c.name, c.value) for c in session.cookiejar] == [("seen", "yes")]
+        assert response.text == "status page, cookie=seen=yes"
+
+
+def test_file_payload_is_sent_unchanged() -> None:
+    """A file object is read as a whole. Iterating it instead would go
+    line by line, and in text mode drop the carriage returns."""
+    received: list[bytes] = []
+
+    def handler(method, path, headers, body):
+        received.append(body)
+        return {"status": 200, "headers": [], "body": b""}
+
+    content = "first\r\nsecond\r\n"
+    with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
+        ua = UserAgent(http2=True, insecure=True)
+        try:
+            ua.urlopen(
+                f"https://localhost:{server.port}/", method="POST", payload=io.StringIO(content)
+            )
+            ua.urlopen(
+                f"https://localhost:{server.port}/",
+                method="POST",
+                payload=io.BytesIO(content.encode()),
+            )
+        finally:
+            ua.close()
+    assert received == [content.encode(), content.encode()]
+
+
+def test_timeout_is_retried_like_an_http1_socket_timeout() -> None:
+    """On HTTP/1.1 a socket timeout is retried ``max_retries`` times and
+    ends in ``RetriesExceeded``; the HTTP/2 path has to behave alike."""
+    calls: list[str] = []
+
+    def handler(method, path, headers, body):
+        calls.append(path)
+        gevent.sleep(0.6)
+        return {"status": 200, "headers": [], "body": b""}
+
+    with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
+        ua = UserAgent(http2=True, insecure=True, network_timeout=0.2, max_retries=2, retry_delay=0)
+        try:
+            with pytest.raises(RetriesExceeded):
+                ua.urlopen(f"https://localhost:{server.port}/slow")
+        finally:
+            ua.close()
+        # The server works through the requests one after the other.
+        deadline = time.monotonic() + 5.0
+        while len(calls) < 3 and time.monotonic() < deadline:
+            gevent.sleep(0.05)
+    assert calls == ["/slow"] * 3

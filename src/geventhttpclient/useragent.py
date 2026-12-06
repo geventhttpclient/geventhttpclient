@@ -803,6 +803,11 @@ class UserAgent:
             # ``urlencode`` is already imported at module scope; use
             # it to mirror the HTTP/1.1 form-encoding semantics.
             body = urlencode(payload).encode("utf-8")
+        elif payload is not None and hasattr(payload, "read"):
+            # Before the iterable case: a file is iterable as well, but
+            # line by line, and in text mode with translated newlines.
+            content = payload.read()
+            body = content.encode("utf-8") if isinstance(content, str) else bytes(content)
         elif isinstance(payload, Iterable):
             buf = bytearray()
             for chunk in payload:
@@ -811,21 +816,15 @@ class UserAgent:
                 else:
                     buf.extend(chunk)
             body = bytes(buf)
-        elif payload is not None and hasattr(payload, "read"):
-            body = payload.read()
-        # Per-request timeout: default to the
-        # connection pool's network_timeout when the request did not
-        # set one explicitly. Without a deadline, ``request_h2``'s
-        # pump loop waits forever for a response that never comes.
-        timeout = getattr(request, "timeout", None)
-        if timeout is None:
-            timeout = client._connection_pool.network_timeout
+        # The pool's network timeout bounds the time without progress,
+        # as the socket timeout does on the HTTP/1.1 path; a response
+        # that keeps arriving may take as long as it needs.
         result = client.request_h2(
             request.method,
             request.url_split.quoted_uri,
             body=body,
             headers=request.headers,
-            timeout=timeout,
+            idle_timeout=client._connection_pool.network_timeout,
         )
         # ``request_h2`` returns either an ``HTTP2ResponseHandle`` (the
         # h2 path) or an ``HTTPSocketPoolResponse`` (auto-fallback
@@ -842,9 +841,13 @@ class UserAgent:
         # request line so ``_conversation_str`` debug output works.
         bridge = HTTP2SocketResponseBridge(
             h2_resp,
-            sent_request=(f"{request.method} {request.url_split.quoted_uri} HTTP/2.0\r\n"),
+            sent_request=f"{request.method} {request.url_split.quoted_uri} HTTP/2\r\n",
         )
-        return self.response_type(bridge, request=request)  # type: ignore[arg-type]
+        return self.response_type(
+            bridge,  # type: ignore[arg-type]
+            request=request,
+            sent_request=bridge._sent_request,
+        )
 
     @classmethod
     def _conversation_str(

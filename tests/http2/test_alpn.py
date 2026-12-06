@@ -122,26 +122,17 @@ def test_http2_then_unreachable_raises_http2_error() -> None:
 
 def test_h1_pool_offers_http11_only() -> None:
     from geventhttpclient.connectionpool import SSLConnectionPool
-    from tests.common import free_port
 
-    port = free_port()
-    pool = SSLConnectionPool(
-        "127.0.0.1",
-        port,
-        "127.0.0.1",
-        port,
-        insecure=True,
-    )
-    assert pool.ssl_context is not None
-    pool2 = SSLConnectionPool(
-        "127.0.0.1",
-        port,
-        "127.0.0.1",
-        port,
-        insecure=True,
-        alpn_protocols=None,
-    )
-    assert pool2 is not None  # constructed without error
+    from .servers import H2TestServer
+
+    # The server would pick h2 if it were offered.
+    with H2TestServer() as server:
+        pool = SSLConnectionPool("127.0.0.1", server.port, "127.0.0.1", server.port, insecure=True)
+        sock = pool._create_socket()
+        try:
+            assert sock.selected_alpn_protocol() == "http/1.1"
+        finally:
+            sock.close()
 
 
 @pytest.mark.network

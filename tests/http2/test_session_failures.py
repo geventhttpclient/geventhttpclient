@@ -2,6 +2,7 @@
 :class:`HTTP2Session`, against an in-memory server scripted per test."""
 
 import errno
+import time
 from collections.abc import Callable
 
 import gevent
@@ -243,6 +244,73 @@ def test_goaway_refuses_later_streams_and_new_requests() -> None:
         exchange.session.submit_request("GET", "/4", "example.com")
 
 
+def test_stream_closed_before_its_end_is_a_failure() -> None:
+    """RST_STREAM(NO_ERROR) in the middle of a body is not a clean end,
+    whatever the error code says: the tail of the response is missing."""
+
+    def cut_off(exchange: Exchange, stream_id: int, headers: HeaderList) -> None:
+        server = exchange.server
+        exchange.send(server.submit_response(stream_id, [(":status", "200")], with_body=True))
+        exchange.send(server.submit_data(stream_id, b"partial"))
+        exchange.send(server.submit_rst_stream(stream_id, ngh2.ErrorCode.NO_ERROR))
+
+    exchange = Exchange(cut_off)
+    handle = exchange.session.submit_request("GET", "/", "example.com")
+    exchange.pump_until_closed(handle)
+    assert handle.status_code == 200
+    assert handle.body == b"partial"
+    assert handle.failure is not None and "before the response was complete" in handle.failure
+
+
+def test_complete_response_survives_a_dying_connection() -> None:
+    """The peer may close right after its last frame. If the client then
+    fails to write an acknowledgement, the response it already holds is
+    no less complete."""
+
+    def reply_and_change_settings(exchange: Exchange, stream_id: int, headers: HeaderList) -> None:
+        reply_ok(exchange, stream_id, headers)
+        # Something the client has to answer: a SETTINGS acknowledgement.
+        exchange.server.connection.update_settings({ngh2.Setting.MAX_CONCURRENT_STREAMS: 10})
+        exchange.send(exchange.server.connection.data_to_send())
+
+    exchange = Exchange(reply_and_change_settings)
+    handle = exchange.session.submit_request("GET", "/", "example.com")
+    exchange.serve()
+
+    def fail(data: bytes) -> None:
+        raise BrokenPipeError(errno.EPIPE, "peer is gone")
+
+    exchange.client_sock.sendall = fail  # type: ignore[method-assign]
+    assert exchange.session.wait_for_response(handle, timeout=2.0) is True
+    assert handle.status_code == 200 and handle.failure is None
+    assert exchange.session.is_broken
+
+
+def test_interrupted_write_breaks_the_session() -> None:
+    """``gevent.Timeout`` or a kill can hit a greenlet in ``sendall``.
+    The bytes are out of the protocol engine by then and part of them
+    may be on the wire, so nothing may be written after them."""
+    exchange = Exchange(reply_ok)
+    waiting = exchange.session.submit_request("GET", "/other", "example.com")
+    sendall = exchange.client_sock.sendall
+
+    def interrupted(data: bytes) -> None:
+        sendall(data[: len(data) // 2])
+        raise gevent.Timeout(0.1)
+
+    exchange.client_sock.sendall = interrupted  # type: ignore[method-assign]
+    with pytest.raises(gevent.Timeout):
+        exchange.session.submit_request("GET", "/", "example.com")
+
+    assert exchange.session.is_broken
+    assert not exchange.session.is_usable
+    assert exchange.client_sock._closed
+    # The other greenlets learn about it instead of waiting forever.
+    assert waiting.is_closed and waiting.failure is not None
+    with pytest.raises(HTTP2WireError, match="interrupted"):
+        exchange.session.submit_request("GET", "/", "example.com")
+
+
 def test_lost_connection_fails_every_outstanding_stream() -> None:
     exchange = Exchange()
     handles = [exchange.session.submit_request("GET", f"/{i}", "example.com") for i in range(3)]
@@ -295,11 +363,56 @@ def test_session_is_replaced_after_goaway() -> None:
     assert pool.active_sessions() == 1
     # The stream in flight keeps its connection ...
     assert not session.sock._closed  # type: ignore[attr-defined]
-    server_sock.sendall(server.submit_response(handle.stream_id, [(":status", "204")]))
-    session.drive_once()
-    assert handle.status_code == 204 and handle.failure is None
-    # ... which is closed as soon as that stream is done.
+    # ... and completes on it. The body matters: receiving it makes the
+    # client acknowledge data, and that write must still find the
+    # socket open.
+    body = b"x" * 60_000
+    server_sock.sendall(
+        server.submit_response(handle.stream_id, [(":status", "200")], with_body=True)
+        + server.submit_data(handle.stream_id, body, end_stream=True)
+    )
+    assert session.wait_for_response(handle, timeout=2.0) is True
+    assert handle.status_code == 200 and handle.failure is None
+    assert handle.body == body
+    # The connection is closed as soon as that stream is done.
     assert session.sock._closed  # type: ignore[attr-defined]
+
+
+def test_idle_session_notices_goaway_before_reuse() -> None:
+    """Nobody reads from a session without streams. The pool has to look
+    at what arrived in the meantime, or the next request is sent into a
+    connection the peer has already given up."""
+    pool, sockets = _make_pool()
+    session = pool.get_session("example.com", 443)
+    server = FakeServerSession()
+    server_sock = sockets[0].side_b()
+    events, outbound = server.recv(server_sock.recv(65536))
+    server_sock.sendall(outbound + server.submit_goaway(0))
+
+    replacement = pool.get_session("example.com", 443)
+    assert replacement is not session
+    assert session.sock._closed  # type: ignore[attr-defined]
+
+
+def test_idle_session_notices_closed_connection_before_reuse() -> None:
+    pool, sockets = _make_pool()
+    session = pool.get_session("example.com", 443)
+    sockets[0].side_b().close()
+
+    replacement = pool.get_session("example.com", 443)
+    assert replacement is not session
+    assert replacement.is_usable
+
+
+def test_busy_session_is_not_polled() -> None:
+    """With streams in flight a greenlet is reading already; a second
+    reader must not steal its data."""
+    pool, sockets = _make_pool()
+    session = pool.get_session("example.com", 443)
+    session.submit_request("GET", "/", "example.com")
+    sockets[0].side_b().sendall(b"bytes for the reading greenlet")
+    assert pool.get_session("example.com", 443) is session
+    assert len(sockets[0].b_to_a) > 0
 
 
 def test_broken_session_is_replaced() -> None:
@@ -395,3 +508,28 @@ def test_connection_failure_releases_every_waiter() -> None:
     assert len(failed) == 1
     assert [w.value for w in waiters if w is not failed[0]] == [True, True]
     assert all("peer closed" in (handle.failure or "") for handle in handles)
+
+
+def test_idle_timeout_restarts_with_every_frame() -> None:
+    """A response that keeps arriving is not idle, however long it takes
+    as a whole."""
+    exchange = Exchange()
+    handle = exchange.session.submit_request("GET", "/", "example.com")
+    exchange.serve()
+    stream_id = handle.stream_id
+    exchange.send(exchange.server.submit_response(stream_id, [(":status", "200")], with_body=True))
+
+    def trickle() -> None:
+        for _ in range(5):
+            gevent.sleep(0.1)
+            exchange.send(exchange.server.submit_data(stream_id, b"."))
+        # ... and then nothing more.
+
+    sender = gevent.spawn(trickle)
+    started = time.monotonic()
+    assert exchange.session.wait_for_response(handle, idle_timeout=0.25) is False
+    elapsed = time.monotonic() - started
+    sender.join()
+    assert handle.body == b"....."
+    # Five frames 0.1 s apart kept it alive; 0.25 s of silence ended it.
+    assert 0.7 < elapsed < 1.5

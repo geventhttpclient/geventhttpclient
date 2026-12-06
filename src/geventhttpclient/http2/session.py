@@ -21,12 +21,24 @@ import gevent.lock
 import gevent.socket
 import gevent.ssl
 
-from geventhttpclient.http2.errors import MISSING_BACKEND_MESSAGE, HTTP2WireError
+from geventhttpclient.http2.errors import (
+    MISSING_BACKEND_MESSAGE,
+    HTTP2SessionClosingError,
+    HTTP2WireError,
+)
 
 try:
     import ngh2
 except ImportError as e:
     raise ImportError(MISSING_BACKEND_MESSAGE, name="ngh2") from e
+
+#: Receive window per stream and for the connection as a whole. The
+#: protocol default of 65,535 bytes makes the peer stop after every
+#: 64 KiB until our WINDOW_UPDATE has crossed the network, which caps
+#: the download rate of all streams together at about 64 KiB per round
+#: trip. Response bodies are buffered in memory anyway, so a large
+#: window costs nothing extra.
+RECEIVE_WINDOW_SIZE = 16 * 1024 * 1024
 
 #: SETTINGS sent with the connection preface. Server push is disabled
 #: (a client has no use for it), and the header list limit is advertised
@@ -34,6 +46,7 @@ except ImportError as e:
 DEFAULT_LOCAL_SETTINGS: dict[ngh2.Setting, int] = {
     ngh2.Setting.ENABLE_PUSH: 0,
     ngh2.Setting.MAX_HEADER_LIST_SIZE: 65536,
+    ngh2.Setting.INITIAL_WINDOW_SIZE: RECEIVE_WINDOW_SIZE,
 }
 
 #: Connection-specific header fields, which must not be sent over
@@ -111,6 +124,7 @@ class HTTP2ResponseHandle:
         "failure",
         "headers",
         "informational",
+        "last_activity",
         "session",
         "status_code",
         "stream_id",
@@ -133,6 +147,9 @@ class HTTP2ResponseHandle:
         self.error_code: int | None = None
         # Why the response is incomplete, or ``None``.
         self.failure: str | None = None
+        # ``time.monotonic()`` of the last frame received for the
+        # stream; the idle timeout counts from here.
+        self.last_activity = time.monotonic()
         self._headers_ready = gevent.event.Event()
         self._closed = gevent.event.Event()
 
@@ -156,8 +173,15 @@ class HTTP2ResponseHandle:
     def body(self) -> bytes:
         return b"".join(self.body_parts)
 
-    def _close(self, error_code: int, failure: str | None = None) -> None:
-        """Mark the stream as ended; later calls are ignored."""
+    def _close(
+        self, error_code: int, failure: str | None = None, *, is_complete: bool = False
+    ) -> None:
+        """Mark the stream as ended; later calls are ignored.
+
+        *is_complete* says that the peer ended its side of the stream
+        properly. Everything else is a failure, even with NO_ERROR: the
+        response may lack its tail.
+        """
         if self._closed.is_set():
             return
         self.error_code = error_code
@@ -165,6 +189,8 @@ class HTTP2ResponseHandle:
             failure = f"stream {self.stream_id} was reset: {format_error_code(error_code)}"
         if failure is None and self.status_code is None:
             failure = f"stream {self.stream_id} ended without a response"
+        if failure is None and not is_complete:
+            failure = f"stream {self.stream_id} was closed before the response was complete"
         self.failure = failure
         # Waiters for the headers must not hang on a stream that died
         # before they arrived.
@@ -183,6 +209,9 @@ def create_client_connection(
     """Create a client connection with the preface and SETTINGS queued."""
     connection = ngh2.Connection(ngh2.Role.CLIENT)
     connection.initiate_connection(DEFAULT_LOCAL_SETTINGS if settings is None else settings)
+    # SETTINGS only covers the stream windows; the connection window is
+    # raised with a WINDOW_UPDATE of its own.
+    connection.set_local_window_size(RECEIVE_WINDOW_SIZE)
     return connection
 
 
@@ -211,6 +240,9 @@ class HTTP2Wire:
         # Fatal-error latch: once the socket or the protocol engine
         # failed, the wire must not be driven again.
         self._wire_error: Exception | None = None
+        self._sock_closed = False
+        # ``time.monotonic()`` of the last successful write.
+        self._last_write = time.monotonic()
 
     @property
     def sock(self) -> gevent.socket.socket:
@@ -232,7 +264,13 @@ class HTTP2Wire:
         return self._wire_error is not None
 
     def close_sock(self) -> None:
-        """Close the underlying socket. Idempotent."""
+        """Close the underlying socket. Idempotent.
+
+        A greenlet blocked in ``recv`` on it is woken with an error.
+        """
+        if self._sock_closed:
+            return
+        self._sock_closed = True
         try:
             self._sock.close()
         except Exception:  # noqa: BLE001,S110
@@ -250,7 +288,7 @@ class HTTP2Wire:
         reading responses is thus never held up by a slow upload.
         """
         self._raise_if_broken()
-        if not self._send_lock.acquire(blocking=False):
+        if self._sock_closed or not self._send_lock.acquire(blocking=False):
             return 0
         written = 0
         try:
@@ -259,6 +297,7 @@ class HTTP2Wire:
                 if data:
                     self._sock.sendall(data)
                     written += len(data)
+                    self._last_write = time.monotonic()
                 # Serialising frames can produce events as well (a
                 # stream that failed locally, the end of the
                 # connection). They are handled after the write: the
@@ -275,8 +314,17 @@ class HTTP2Wire:
             # Deliberately blind: whatever failed here, the wire is
             # broken; ``_fatal`` latches it and maps it.
             raise self._fatal(e)
+        except BaseException:
+            # A ``gevent.Timeout`` or a kill hit this greenlet in the
+            # middle of a write. The bytes were taken out of the
+            # protocol engine already (and its HPACK state moved on), so
+            # they can neither be sent again nor skipped: the peer sees
+            # a torn frame. Other greenlets must not write after it.
+            self._fatal(HTTP2WireError("a write to the connection was interrupted"))
+            raise
         finally:
             self._send_lock.release()
+            self._close_if_done()
 
     def drive_once(self, max_bytes: int = 65536) -> bool:
         """Read one batch from the socket, process it and write the
@@ -295,13 +343,31 @@ class HTTP2Wire:
             finally:
                 self._wake_waiting_readers()
 
-    def _receive_once(self, max_bytes: int = 65536) -> bool:
-        """``drive_once`` body; the caller holds ``_recv_lock``."""
+    def _receive_once(
+        self,
+        max_bytes: int = 65536,
+        *,
+        recv_timeout: float | None = None,
+        should_flush: bool = True,
+    ) -> bool:
+        """``drive_once`` body; the caller holds ``_recv_lock``.
+
+        *recv_timeout* bounds the wait for data, on top of the socket's
+        own timeout. It only covers the ``recv`` call, which can be
+        abandoned safely, never a write.
+        """
         self._raise_if_broken()
         try:
             try:
-                inbound = self._sock.recv(max_bytes)
-            except gevent.socket.timeout:
+                if recv_timeout is None:
+                    inbound = self._sock.recv(max_bytes)
+                else:
+                    inbound = None
+                    with gevent.Timeout(max(recv_timeout, 0.0), False):
+                        inbound = self._sock.recv(max_bytes)
+                    if inbound is None:
+                        return False
+            except (gevent.socket.timeout, gevent.ssl.SSLWantReadError):
                 return False
             except gevent.socket.error as e:
                 if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
@@ -319,8 +385,9 @@ class HTTP2Wire:
             # broken connection again, and map into the wire's error
             # taxonomy.
             raise self._fatal(e)
-        if not self.is_broken:
+        if should_flush and not self.is_broken:
             self.flush_outbound()
+        self._close_if_done()
         return True
 
     def _wake_waiting_readers(self) -> None:
@@ -328,15 +395,29 @@ class HTTP2Wire:
         released, self._reader_released = self._reader_released, gevent.event.Event()
         released.set()
 
+    def _close_if_done(self) -> None:
+        """Close the socket once the wire has no further use for it.
+
+        Called after the frames of the current step were written, never
+        from inside event handling: the events of one batch may end the
+        last stream and still leave frames to send.
+        """
+        if self._should_close():
+            self.close_sock()
+
+    def _should_close(self) -> bool:
+        return self.is_broken
+
     def _fatal(self, error: Exception) -> Exception:
         """Record *error* as fatal and return the exception to raise.
 
-        Everything leaving the wire is a :class:`ConnectionError`, so
-        ``except ConnectionError`` catches this transport the way it
-        catches HTTP/1. Other exceptions (``ngh2`` errors) are wrapped;
-        the original stays in the message and in ``__cause__``.
+        Everything leaving the wire is an :exc:`HTTP2WireError`, a
+        :class:`ConnectionError`, so ``except ConnectionError`` catches
+        this transport the way it catches HTTP/1. Other exceptions
+        (socket errors, ``ngh2`` errors) are wrapped; the original stays
+        in the message and in ``__cause__``.
         """
-        if isinstance(error, ConnectionError):
+        if isinstance(error, HTTP2WireError):
             mapped: Exception = error
         else:
             mapped = HTTP2WireError(f"HTTP/2 wire failed: {type(error).__name__}: {error}")
@@ -344,6 +425,9 @@ class HTTP2Wire:
         if self._wire_error is None:
             self._wire_error = error
             self._on_broken(mapped)
+            # Nothing can be read or written any more. Closing also
+            # wakes a greenlet blocked in ``recv``.
+            self.close_sock()
         return mapped
 
     def _raise_if_broken(self) -> None:
@@ -417,8 +501,9 @@ class HTTP2Session(HTTP2Wire):
         control window is sent as the window opens; both happen while
         the session is driven.
 
-        Raises :exc:`HTTP2WireError` if the session cannot take the
-        request, e.g. after the peer's GOAWAY.
+        Raises :exc:`HTTP2SessionClosingError` if the session no
+        longer takes requests (after the peer's GOAWAY), and
+        :exc:`HTTP2WireError` if the connection failed.
         """
         self._raise_if_broken()
         fields: HeaderList = [
@@ -439,7 +524,7 @@ class HTTP2Session(HTTP2Wire):
         except ngh2.ConnectionClosingError as e:
             # Not fatal for the streams in flight: the connection
             # merely stopped accepting new ones.
-            raise HTTP2WireError(f"HTTP/2 connection is shutting down: {e}") from e
+            raise HTTP2SessionClosingError(f"HTTP/2 connection is shutting down: {e}") from e
         except ngh2.NGH2Error as e:
             raise self._fatal(e)
         handle = HTTP2ResponseHandle(self, stream_id)
@@ -449,13 +534,25 @@ class HTTP2Session(HTTP2Wire):
         self.flush_outbound()
         return handle
 
-    def wait_for_response(self, handle: HTTP2ResponseHandle, timeout: float | None = None) -> bool:
+    def wait_for_response(
+        self,
+        handle: HTTP2ResponseHandle,
+        timeout: float | None = None,
+        *,
+        idle_timeout: float | None = None,
+    ) -> bool:
         """Block until the stream of *handle* is closed.
 
-        Returns False if *timeout* (seconds) expired first; the stream
-        stays open then, see :meth:`cancel`. Raises
-        :exc:`HTTP2WireError` if the connection fails while this
-        greenlet is the one reading from it.
+        *timeout* limits the whole wait. *idle_timeout* limits the time
+        without progress on the stream, like a socket timeout does for
+        HTTP/1.1: it starts anew with every frame received for the
+        stream and, while the request body is still being sent, with
+        every write to the connection. Both are in seconds.
+
+        Returns False if a timeout expired first; the stream stays open
+        then, see :meth:`cancel`. Raises :exc:`HTTP2WireError` if the
+        connection fails while this greenlet is the one reading from
+        it, unless the response was complete by then.
 
         Any number of greenlets can wait at the same time. One of them
         reads from the socket and dispatches the responses of all
@@ -466,7 +563,13 @@ class HTTP2Session(HTTP2Wire):
         deadline = None if timeout is None else time.monotonic() + timeout
 
         def get_remaining() -> float | None:
-            return None if deadline is None else deadline - time.monotonic()
+            now = time.monotonic()
+            remaining = None if deadline is None else deadline - now
+            if idle_timeout is not None:
+                idle_remaining = self._get_last_activity(handle) + idle_timeout - now
+                if remaining is None or idle_remaining < remaining:
+                    remaining = idle_remaining
+            return remaining
 
         while not handle.is_closed:
             remaining = get_remaining()
@@ -481,44 +584,77 @@ class HTTP2Session(HTTP2Wire):
                     remaining = get_remaining()
                     if remaining is not None and remaining <= 0:
                         return False
-                    if self._receive_once():
+                    if self._receive_once(recv_timeout=remaining):
                         stall = 0.0
                     else:
-                        # Nothing arrived within the socket timeout, or
-                        # the socket is non-blocking: back off instead
-                        # of spinning.
+                        # Nothing arrived in time, or the socket is
+                        # non-blocking: back off instead of spinning.
                         stall = min(stall + 0.001, 0.05)
-                        gevent.sleep(stall)
+                        gevent.sleep(stall if remaining is None else min(stall, remaining))
+            except HTTP2WireError:
+                # The batch that completed this response may have been
+                # the last thing the connection did (the peer closed
+                # right after it, or an acknowledgement could not be
+                # written any more). The response is no less valid.
+                if handle.is_closed and handle.failure is None:
+                    return True
+                raise
             finally:
                 self._recv_lock.release()
                 self._wake_waiting_readers()
         return True
 
+    def poll(self) -> None:
+        """Process what the peer sent while nobody was reading.
+
+        Between requests no greenlet reads from the socket, so a GOAWAY
+        or the end of the connection goes unnoticed, and the next
+        request would be sent into a connection the peer has given up.
+        Call this before reusing an idle session and check
+        :attr:`is_usable` afterwards. Never blocks.
+        """
+        if self.is_broken or self._sock_closed:
+            return
+        if not self._recv_lock.acquire(blocking=False):
+            return  # a greenlet is reading, the session is up to date
+        try:
+            socket_timeout = self._sock.gettimeout()
+            # Non-blocking, so no other greenlet runs in between.
+            self._sock.settimeout(0)
+            try:
+                while self._receive_once(should_flush=False):
+                    pass
+            finally:
+                self._sock.settimeout(socket_timeout)
+            self.flush_outbound()
+        except HTTP2WireError:
+            pass  # latched; ``is_usable`` reports it
+        finally:
+            self._recv_lock.release()
+            self._wake_waiting_readers()
+
     def cancel(self, handle: HTTP2ResponseHandle) -> None:
         """Give up on the response of *handle*: reset its stream.
 
         Frees the stream on both ends, e.g. after a timeout. Does
-        nothing if the stream is closed already.
+        nothing if the stream is closed already. Never raises.
         """
         if self._handles.pop(handle.stream_id, None) is None:
             return
         handle._close(ngh2.ErrorCode.CANCEL, f"stream {handle.stream_id} was cancelled")
-        if self.is_broken:
-            return
         try:
-            self._connection.reset_stream(handle.stream_id, ngh2.ErrorCode.CANCEL)
-        except ngh2.NGH2Error:
-            return
-        self.flush_outbound()
-        if self._retired and not self._handles:
-            self.close_sock()
+            if not self.is_broken:
+                self._connection.reset_stream(handle.stream_id, ngh2.ErrorCode.CANCEL)
+                self.flush_outbound()
+        except (ngh2.NGH2Error, ConnectionError):
+            pass
+        self._close_if_done()
 
     def retire(self) -> None:
         """Take the session out of service without cutting off streams
         in flight: the socket is closed once the last of them ended."""
         self._retired = True
-        if not self._handles:
-            self.close_sock()
+        self._close_if_done()
 
     def close(self) -> None:
         """Send GOAWAY (best effort) and close the socket.
@@ -534,21 +670,35 @@ class HTTP2Session(HTTP2Wire):
         self._fail_streams(ngh2.ErrorCode.CANCEL, "HTTP/2 session closed")
         self.close_sock()
 
+    def _should_close(self) -> bool:
+        return self.is_broken or (self._retired and not self._handles)
+
+    def _get_last_activity(self, handle: HTTP2ResponseHandle) -> float:
+        """When the stream of *handle* last made progress."""
+        if self.is_broken or not self._connection.queued_body_size(handle.stream_id):
+            return handle.last_activity
+        # The request body is still on its way out: writes count too.
+        return max(handle.last_activity, self._last_write)
+
     # -- Event dispatch ---------------------------------------------------
 
     def _dispatch(self, events: list[ngh2.Event]) -> None:
+        now = time.monotonic()
         for event in events:
             # SETTINGS, PING, WINDOW_UPDATE and GOAWAY need no action:
             # ngh2 answers and applies them, and refuses the streams a
             # GOAWAY did not cover, which arrive here as StreamClosed.
             match event:
                 case ngh2.DataReceived(stream_id=stream_id, data=data):
-                    if data and (handle := self._handles.get(stream_id)) is not None:
-                        handle.body_parts.append(data)
+                    if (handle := self._handles.get(stream_id)) is not None:
+                        handle.last_activity = now
+                        if data:
+                            handle.body_parts.append(data)
                     if event.end_stream:
                         self._complete_stream(stream_id)
                 case ngh2.ResponseReceived(stream_id=stream_id, headers=headers):
                     if (handle := self._handles.get(stream_id)) is not None:
+                        handle.last_activity = now
                         handle.status_code = extract_status_code(headers)
                         handle.headers = decode_headers(headers)
                         handle._headers_ready.set()
@@ -556,6 +706,7 @@ class HTTP2Session(HTTP2Wire):
                         self._complete_stream(stream_id)
                 case ngh2.InformationalResponseReceived(stream_id=stream_id, headers=headers):
                     if (handle := self._handles.get(stream_id)) is not None:
+                        handle.last_activity = now
                         status_code = extract_status_code(headers)
                         if status_code is not None:
                             handle.informational.append((status_code, decode_headers(headers)))
@@ -565,6 +716,9 @@ class HTTP2Session(HTTP2Wire):
                     # Trailers always end the peer's side of the stream.
                     self._complete_stream(stream_id)
                 case ngh2.StreamClosed(stream_id=stream_id, error_code=error_code):
+                    # A handle that is still registered never saw the
+                    # end of its response: ``_complete_stream`` would
+                    # have taken it out.
                     self._finish_stream(stream_id, int(error_code), event.local_error)
                 case ngh2.PushedStreamReceived(promised_stream_id=promised_stream_id):
                     # Only possible until the peer has seen our
@@ -589,23 +743,28 @@ class HTTP2Session(HTTP2Wire):
         """
         if stream_id not in self._handles:
             return
-        self._finish_stream(stream_id, ngh2.ErrorCode.NO_ERROR, None)
+        self._finish_stream(stream_id, ngh2.ErrorCode.NO_ERROR, None, is_complete=True)
         if self._connection.queued_body_size(stream_id):
             self._connection.reset_stream(stream_id, ngh2.ErrorCode.CANCEL)
 
     def _finish_stream(
-        self, stream_id: int, error_code: int, local_error: Exception | None
+        self,
+        stream_id: int,
+        error_code: int,
+        local_error: Exception | None,
+        *,
+        is_complete: bool = False,
     ) -> None:
         # Dropping the handle here keeps the dict from growing over the
-        # life of the session; the caller holds its own reference.
+        # life of the session; the caller holds its own reference. The
+        # socket of a retired session is closed by ``_close_if_done``
+        # once the frames this batch produced are written.
         handle = self._handles.pop(stream_id, None)
         if handle is not None:
             failure = None
             if local_error is not None:
                 failure = f"stream {stream_id} failed: {local_error}"
-            handle._close(error_code, failure)
-        if self._retired and not self._handles:
-            self.close_sock()
+            handle._close(error_code, failure, is_complete=is_complete)
 
     def _fail_streams(self, error_code: int, reason: str) -> None:
         """Close every outstanding handle as failed."""

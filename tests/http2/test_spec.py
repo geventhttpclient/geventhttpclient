@@ -165,7 +165,34 @@ def test_reset_stream_raises_http2_error() -> None:
             client.close()
 
 
-def test_reset_of_idempotent_request_is_retried_on_request() -> None:
+def test_reset_is_retried_for_idempotent_methods_on_request() -> None:
+    calls: list[str] = []
+
+    def handler(method, path, headers, body):
+        calls.append(method)
+        if len(calls) == 1:
+            return {"reset": 0x2}  # INTERNAL_ERROR
+        return _make_response_safe(method, path, headers, body)
+
+    with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
+        client = HTTPClient("127.0.0.1", port=server.port, ssl=True, insecure=True, http2=True)
+        try:
+            handle = client.request_h2("GET", "/", max_retries=1)
+            assert handle.status_code == 200
+            assert calls == ["GET", "GET"]
+            # A POST may have been processed, so it is not replayed.
+            calls.clear()
+            with pytest.raises(HTTP2Error, match="INTERNAL_ERROR"):
+                client.request_h2("POST", "/", body=b"x", max_retries=1)
+            assert calls == ["POST"]
+        finally:
+            client.close()
+
+
+def test_refused_stream_is_retried_whatever_the_method() -> None:
+    """REFUSED_STREAM guarantees that the request was not processed
+    (RFC 9113 §8.7), so sending it again is safe even for a POST and
+    needs no ``max_retries``."""
     calls: list[str] = []
 
     def handler(method, path, headers, body):
@@ -177,14 +204,27 @@ def test_reset_of_idempotent_request_is_retried_on_request() -> None:
     with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
         client = HTTPClient("127.0.0.1", port=server.port, ssl=True, insecure=True, http2=True)
         try:
-            handle = client.request_h2("GET", "/", max_retries=1)
+            handle = client.request_h2("POST", "/", body=b"payload")
             assert handle.status_code == 200
-            assert calls == ["GET", "GET"]
-            # A POST may have been processed, so it is not replayed.
-            calls.clear()
+            assert handle.body.endswith(b"payload")
+            assert calls == ["POST", "POST"]
+        finally:
+            client.close()
+
+
+def test_persistently_refused_stream_gives_up() -> None:
+    calls: list[str] = []
+
+    def handler(method, path, headers, body):
+        calls.append(method)
+        return {"reset": 0x7}  # REFUSED_STREAM
+
+    with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
+        client = HTTPClient("127.0.0.1", port=server.port, ssl=True, insecure=True, http2=True)
+        try:
             with pytest.raises(HTTP2Error, match="REFUSED_STREAM"):
-                client.request_h2("POST", "/", body=b"x", max_retries=1)
-            assert calls == ["POST"]
+                client.request_h2("GET", "/")
+            assert len(calls) == 3  # the request and two more attempts
         finally:
             client.close()
 

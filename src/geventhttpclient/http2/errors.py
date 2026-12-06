@@ -1,14 +1,17 @@
 """HTTP/2 transport error hierarchy.
 
 Every h2-specific failure is a :class:`ConnectionError`, so
-``except ConnectionError`` (and the ``UserAgent`` retry loop) catches
-HTTP/2 the same way it catches HTTP/1.1.
+``except ConnectionError`` catches HTTP/2 the same way it catches
+HTTP/1.1.
 
 This module does not import the optional ``ngh2`` backend, so the
 classes are available to the HTTP/1.1 code paths without it.
 """
 
 from typing import Any
+
+#: RFC 9113 §7 error code of a stream the peer did not process at all.
+REFUSED_STREAM = 0x7
 
 #: Raised (as :class:`ImportError`) when HTTP/2 is requested without the
 #: optional backend being installed.
@@ -42,11 +45,30 @@ class HTTP2WireError(ConnectionError):
     protocol violation, or a connection that no longer accepts requests."""
 
 
-class HTTP2ConnectionPoolError(ConnectionError):
-    """Raised when a session lookup or handshake fails.
+class HTTP2SessionClosingError(HTTP2WireError):
+    """The session is shutting down and did not take the request.
 
-    The ALPN-mismatch message is matched by ``HTTPClient.request_h2``
-    for the transparent HTTP/1.1 fallback.
+    Nothing was sent, so the request can go to another session
+    whatever its method.
+    """
+
+
+class HTTP2TimeoutError(HTTP2Error, TimeoutError):
+    """The response did not arrive in time.
+
+    Also a :class:`TimeoutError`, which is what a socket timeout on the
+    HTTP/1.1 path is, so code handling one handles the other.
+    """
+
+
+class HTTP2ConnectionPoolError(ConnectionError):
+    """Raised when a session cannot be opened or the pool is closed."""
+
+
+class HTTP2NotNegotiatedError(HTTP2ConnectionPoolError):
+    """The server did not select ``h2`` via ALPN; it speaks HTTP/1.1.
+
+    ``HTTPClient.request_h2`` answers this with its HTTP/1.1 fallback.
     """
 
 
@@ -54,5 +76,8 @@ __all__ = [
     "MISSING_BACKEND_MESSAGE",
     "HTTP2ConnectionPoolError",
     "HTTP2Error",
+    "HTTP2NotNegotiatedError",
+    "HTTP2SessionClosingError",
+    "HTTP2TimeoutError",
     "HTTP2WireError",
 ]

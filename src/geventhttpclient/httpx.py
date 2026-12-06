@@ -3,7 +3,8 @@
 Drop-in surface for code written against httpx's synchronous ``Client``:
 same constructor parameters (session-level), same request parameters, the
 same ``Response`` helpers and exception names. Concurrency comes from
-gevent, not from asyncio; there is no HTTP/2 and no transport mounting.
+gevent, not from asyncio. HTTP/2 is available with ``http2=True`` and the
+optional ngh2 package; there is no transport mounting.
 
 Not every httpx feature has an equivalent here. Per-request ``auth``,
 ``cookies`` and ``timeout`` are session-level settings (configure the

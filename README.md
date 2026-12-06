@@ -172,11 +172,18 @@ with Session(http2=True) as s:
 
 The client then advertises ALPN `h2` and `http/1.1`, multiplexes requests over one connection when
 the server picks `h2`, and falls back to HTTP/1.1 transparently when it does not. Failures on the
-h2 path raise `HTTP2Error`, a `ConnectionError` subclass, so `except ConnectionError` keeps
-catching both protocols. Without ngh2, `http2=True` raises an `ImportError`.
+h2 path raise `HTTP2Error`, a subclass of the built-in `ConnectionError`, so
+`except ConnectionError` keeps catching both protocols; a timeout is an `HTTP2TimeoutError`, which
+is a `TimeoutError` as well. Without ngh2, `http2=True` raises an `ImportError`.
 
 Certificates are verified as for HTTP/1.1, and `insecure`, `ssl_options` and `ssl_context_factory`
-apply to both protocols. Plain `http://` URLs and requests through a proxy stay on HTTP/1.1.
+apply to both protocols. An `ssl_context_factory` has to return a new context on every call, as
+the two protocols need different ALPN settings. `network_timeout` limits the time without progress
+on a request, as it does for HTTP/1.1. Plain `http://` URLs and requests through a proxy stay on
+HTTP/1.1.
+
+Request and response bodies are held in memory as a whole; HTTP/2 is not the right choice yet for
+very large transfers.
 
 ngh2 ships wheels for Linux (x86_64, aarch64), macOS and 64-bit Windows. On other platforms, such
 as Linux ppc64le or 32-bit Windows, pip builds it from source, which needs a C compiler and CMake.

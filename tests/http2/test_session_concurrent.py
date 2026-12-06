@@ -37,10 +37,7 @@ def _drive_handle_until_closed(handle: HTTP2ResponseHandle) -> None:
     while not handle.is_closed:
         if gevent.hub.get_hub().loop.now() > deadline:
             pytest.fail("response did not arrive in 5s")
-        try:
-            handle.session.drive_once()
-        except Exception:
-            pass
+        handle.session.drive_once()
         gevent.sleep(0)
 
 
