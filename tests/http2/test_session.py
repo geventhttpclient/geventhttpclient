@@ -304,192 +304,196 @@ def _wait_for_response(
     raise AssertionError("response did not arrive within max_rounds")
 
 
-class TestHTTP2Wire:
-    def test_send_preface_and_settings(self) -> None:
-        fs = FakeSocket()
-        sock = fs.side_a()
-        conn = create_client_connection()
-        wire = HTTP2Wire(sock, conn)
-        written = wire.flush_outbound()
-        assert written > 0
-        # Outbound starts with the HTTP/2 magic.
-        assert bytes(fs.a_to_b).startswith(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+def test_send_preface_and_settings() -> None:
+    fs = FakeSocket()
+    sock = fs.side_a()
+    conn = create_client_connection()
+    wire = HTTP2Wire(sock, conn)
+    written = wire.flush_outbound()
+    assert written > 0
+    # Outbound starts with the HTTP/2 magic.
+    assert bytes(fs.a_to_b).startswith(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
 
-    def test_drive_once_raises_on_peer_close(self) -> None:
-        fs = FakeSocket()
-        sock = fs.side_a()
-        conn = create_client_connection()
-        wire = HTTP2Wire(sock, conn)
-        fs.side_b().close()  # peer closed
-        with pytest.raises(HTTP2WireError):
-            wire.drive_once()
 
-    def test_fatal_error_latches_the_wire(self) -> None:
-        """After a fatal failure (peer close, protocol error, ...),
-        drive/flush must fail fast instead of feeding the broken
-        session again."""
-        fs = FakeSocket()
-        sock = fs.side_a()
-        conn = create_client_connection()
-        wire = HTTP2Wire(sock, conn)
-        fs.side_b().close()
-        with pytest.raises(HTTP2WireError, match="peer closed"):
-            wire.drive_once()
-        # Latched: follow-up calls raise immediately, naming the cause.
-        with pytest.raises(HTTP2WireError, match="unusable"):
-            wire.drive_once()
-        with pytest.raises(HTTP2WireError, match="unusable"):
-            wire.flush_outbound()
+def test_drive_once_raises_on_peer_close() -> None:
+    fs = FakeSocket()
+    sock = fs.side_a()
+    conn = create_client_connection()
+    wire = HTTP2Wire(sock, conn)
+    fs.side_b().close()  # peer closed
+    with pytest.raises(HTTP2WireError):
+        wire.drive_once()
 
-    def test_protocol_violation_surfaces_as_connection_error(self) -> None:
-        """A peer that does not speak HTTP/2 ends the connection inside
-        the protocol engine. The wire must report that as a
-        ``ConnectionError`` and stay latched, like a socket failure."""
-        fs = FakeSocket()
-        session = HTTP2Session(fs.side_a())
-        session.flush_outbound()
-        fs.side_b().sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
 
+def test_fatal_error_latches_the_wire() -> None:
+    """After a fatal failure (peer close, protocol error, ...),
+    drive/flush must fail fast instead of feeding the broken
+    session again."""
+    fs = FakeSocket()
+    sock = fs.side_a()
+    conn = create_client_connection()
+    wire = HTTP2Wire(sock, conn)
+    fs.side_b().close()
+    with pytest.raises(HTTP2WireError, match="peer closed"):
+        wire.drive_once()
+    # Latched: follow-up calls raise immediately, naming the cause.
+    with pytest.raises(HTTP2WireError, match="unusable"):
+        wire.drive_once()
+    with pytest.raises(HTTP2WireError, match="unusable"):
+        wire.flush_outbound()
+
+
+def test_protocol_violation_surfaces_as_connection_error() -> None:
+    """A peer that does not speak HTTP/2 ends the connection inside
+    the protocol engine. The wire must report that as a
+    ``ConnectionError`` and stay latched, like a socket failure."""
+    fs = FakeSocket()
+    session = HTTP2Session(fs.side_a())
+    session.flush_outbound()
+    fs.side_b().sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+
+    session.drive_once()
+    assert session.is_broken
+    assert not session.is_usable
+    # The GOAWAY naming the violation was still written.
+    assert b"SETTINGS expected" in bytes(fs.a_to_b)
+
+    with pytest.raises(ConnectionError, match="PROTOCOL_ERROR") as excinfo:
         session.drive_once()
-        assert session.is_broken
-        assert not session.is_usable
-        # The GOAWAY naming the violation was still written.
-        assert b"SETTINGS expected" in bytes(fs.a_to_b)
+    assert isinstance(excinfo.value, HTTP2WireError)
+    with pytest.raises(HTTP2WireError, match="unusable"):
+        session.submit_request("GET", "/", "example.com")
 
-        with pytest.raises(ConnectionError, match="PROTOCOL_ERROR") as excinfo:
+
+def test_get_round_trip() -> None:
+    fs = FakeSocket()
+    client_sock = fs.side_a()
+    server_sock = fs.side_b()
+
+    session = HTTP2Session(client_sock)
+    server_session = FakeServerSession()
+    server_events: list[Any] = []
+
+    def on_request(stream_id: int, headers_list: list[Any]) -> None:
+        body = b"hello http2"
+        _server_replies_with(server_sock, server_session, stream_id, 200, body)
+
+    # First the server must drain the client preface+SETTINGS.
+    _server_drive(server_sock, server_session, server_events, on_request)
+
+    handle = session.submit_request("GET", "/", "example.com")
+
+    # Pump client/server until the handle reports closed.
+    for _ in range(50):
+        if handle.is_closed:
+            break
+        try:
             session.drive_once()
-        assert isinstance(excinfo.value, HTTP2WireError)
-        with pytest.raises(HTTP2WireError, match="unusable"):
-            session.submit_request("GET", "/", "example.com")
-
-
-class TestHTTP2SessionRoundTrip:
-    def test_get_round_trip(self) -> None:
-        fs = FakeSocket()
-        client_sock = fs.side_a()
-        server_sock = fs.side_b()
-
-        session = HTTP2Session(client_sock)
-        server_session = FakeServerSession()
-        server_events: list[Any] = []
-
-        def on_request(stream_id: int, headers_list: list[Any]) -> None:
-            body = b"hello http2"
-            _server_replies_with(server_sock, server_session, stream_id, 200, body)
-
-        # First the server must drain the client preface+SETTINGS.
+        except HTTP2WireError:
+            pass
         _server_drive(server_sock, server_session, server_events, on_request)
 
-        handle = session.submit_request("GET", "/", "example.com")
+    assert handle.is_closed, "response did not close after 50 rounds"
+    assert handle.status_code == 200
+    assert ("content-type", "text/plain") in handle.headers
+    assert handle.body == b"hello http2"
 
-        # Pump client/server until the handle reports closed.
-        for _ in range(50):
-            if handle.is_closed:
-                break
-            try:
-                session.drive_once()
-            except HTTP2WireError:
-                pass
-            _server_drive(server_sock, server_session, server_events, on_request)
 
-        assert handle.is_closed, "response did not close after 50 rounds"
-        assert handle.status_code == 200
-        assert ("content-type", "text/plain") in handle.headers
-        assert handle.body == b"hello http2"
+def test_post_with_body() -> None:
+    fs = FakeSocket()
+    client_sock = fs.side_a()
+    server_sock = fs.side_b()
 
-    def test_post_with_body(self) -> None:
-        fs = FakeSocket()
-        client_sock = fs.side_a()
-        server_sock = fs.side_b()
+    session = HTTP2Session(client_sock)
+    server_session = FakeServerSession()
+    server_events: list[Any] = []
 
-        session = HTTP2Session(client_sock)
-        server_session = FakeServerSession()
-        server_events: list[Any] = []
+    def on_request(stream_id: int, headers_list: list[Any]) -> None:
+        body = b"the request body"
+        _server_replies_with(server_sock, server_session, stream_id, 201, body)
 
-        def on_request(stream_id: int, headers_list: list[Any]) -> None:
-            body = b"the request body"
-            _server_replies_with(server_sock, server_session, stream_id, 201, body)
+    _server_drive(server_sock, server_session, server_events, on_request)
 
+    handle = session.submit_request("POST", "/upload", "example.com", body=b"the request body")
+
+    for _ in range(50):
+        if handle.is_closed:
+            break
+        try:
+            session.drive_once()
+        except HTTP2WireError:
+            pass
         _server_drive(server_sock, server_session, server_events, on_request)
 
-        handle = session.submit_request("POST", "/upload", "example.com", body=b"the request body")
+    assert handle.is_closed, "response did not close after 50 rounds"
+    assert handle.status_code == 201
+    assert handle.body == b"the request body"
 
-        for _ in range(50):
-            if handle.is_closed:
-                break
-            try:
-                session.drive_once()
-            except HTTP2WireError:
-                pass
-            _server_drive(server_sock, server_session, server_events, on_request)
 
-        assert handle.is_closed, "response did not close after 50 rounds"
-        assert handle.status_code == 201
-        assert handle.body == b"the request body"
+def test_response_status_code_filters_pseudo_header() -> None:
+    # :status is captured into handle.status_code and *not* in
+    # handle.headers.
+    fs = FakeSocket()
+    client_sock = fs.side_a()
+    server_sock = fs.side_b()
 
-    def test_response_status_code_filters_pseudo_header(self) -> None:
-        # :status is captured into handle.status_code and *not* in
-        # handle.headers.
-        fs = FakeSocket()
-        client_sock = fs.side_a()
-        server_sock = fs.side_b()
+    session = HTTP2Session(client_sock)
+    server_session = FakeServerSession()
+    server_events: list[Any] = []
 
-        session = HTTP2Session(client_sock)
-        server_session = FakeServerSession()
-        server_events: list[Any] = []
+    def on_request(stream_id: int, headers_list: list[Any]) -> None:
+        _server_replies_with(server_sock, server_session, stream_id, 302, b"")
 
-        def on_request(stream_id: int, headers_list: list[Any]) -> None:
-            _server_replies_with(server_sock, server_session, stream_id, 302, b"")
+    _server_drive(server_sock, server_session, server_events, on_request)
 
+    handle = session.submit_request("GET", "/", "example.com")
+
+    for _ in range(50):
+        if handle.is_closed:
+            break
+        try:
+            session.drive_once()
+        except HTTP2WireError:
+            pass
         _server_drive(server_sock, server_session, server_events, on_request)
 
-        handle = session.submit_request("GET", "/", "example.com")
+    assert handle.status_code == 302
+    assert not any(name == ":status" for name, _ in handle.headers)
 
-        for _ in range(50):
-            if handle.is_closed:
-                break
-            try:
-                session.drive_once()
-            except HTTP2WireError:
-                pass
-            _server_drive(server_sock, server_session, server_events, on_request)
 
-        assert handle.status_code == 302
-        assert not any(name == ":status" for name, _ in handle.headers)
+def test_multiple_concurrent_streams() -> None:
+    fs = FakeSocket()
+    client_sock = fs.side_a()
+    server_sock = fs.side_b()
 
-    def test_multiple_concurrent_streams(self) -> None:
-        fs = FakeSocket()
-        client_sock = fs.side_a()
-        server_sock = fs.side_b()
+    session = HTTP2Session(client_sock)
+    server_session = FakeServerSession()
+    server_events: list[Any] = []
 
-        session = HTTP2Session(client_sock)
-        server_session = FakeServerSession()
-        server_events: list[Any] = []
+    def on_request(stream_id: int, headers_list: list[Any]) -> None:
+        path = dict(headers_list).get(":path", "/")
+        _server_replies_with(
+            server_sock, server_session, stream_id, 200, f"body for {path}".encode()
+        )
 
-        def on_request(stream_id: int, headers_list: list[Any]) -> None:
-            path = dict(headers_list).get(":path", "/")
-            _server_replies_with(
-                server_sock, server_session, stream_id, 200, f"body for {path}".encode()
-            )
+    _server_drive(server_sock, server_session, server_events, on_request)
 
+    handles = [
+        session.submit_request("GET", "/a", "example.com"),
+        session.submit_request("GET", "/b", "example.com"),
+    ]
+
+    for _ in range(50):
+        if all(h.is_closed for h in handles):
+            break
+        try:
+            session.drive_once()
+        except HTTP2WireError:
+            pass
         _server_drive(server_sock, server_session, server_events, on_request)
 
-        handles = [
-            session.submit_request("GET", "/a", "example.com"),
-            session.submit_request("GET", "/b", "example.com"),
-        ]
-
-        for _ in range(50):
-            if all(h.is_closed for h in handles):
-                break
-            try:
-                session.drive_once()
-            except HTTP2WireError:
-                pass
-            _server_drive(server_sock, server_session, server_events, on_request)
-
-        assert {h.status_code for h in handles} == {200}
-        assert {h.body for h in handles} == {b"body for /a", b"body for /b"}
+    assert {h.status_code for h in handles} == {200}
+    assert {h.body for h in handles} == {b"body for /a", b"body for /b"}
 
 
 # ---------------------------------------------------------------------------
@@ -497,25 +501,25 @@ class TestHTTP2SessionRoundTrip:
 # ---------------------------------------------------------------------------
 
 
-class TestWirePump:
-    def test_drive_once_after_peer_close_raises(self) -> None:
-        fs = FakeSocket()
-        a = fs.side_a()
-        conn = create_client_connection()
-        wire = HTTP2Wire(a, conn)
-        # Flush preface so outbound queue is empty.
-        wire.flush_outbound()
-        fs.side_b().close()
-        with pytest.raises(HTTP2WireError, match="peer closed"):
-            wire.drive_once()
+def test_drive_once_after_peer_close_raises() -> None:
+    fs = FakeSocket()
+    a = fs.side_a()
+    conn = create_client_connection()
+    wire = HTTP2Wire(a, conn)
+    # Flush preface so outbound queue is empty.
+    wire.flush_outbound()
+    fs.side_b().close()
+    with pytest.raises(HTTP2WireError, match="peer closed"):
+        wire.drive_once()
 
-    def test_flush_outbound_is_idempotent(self) -> None:
-        fs = FakeSocket()
-        a = fs.side_a()
-        conn = create_client_connection()
-        wire = HTTP2Wire(a, conn)
-        wire.flush_outbound()
-        wire.flush_outbound()
-        # No outbound was queued between the two calls, so the second
-        # call is a no-op (returns 0).
-        assert wire.flush_outbound() == 0
+
+def test_flush_outbound_is_idempotent() -> None:
+    fs = FakeSocket()
+    a = fs.side_a()
+    conn = create_client_connection()
+    wire = HTTP2Wire(a, conn)
+    wire.flush_outbound()
+    wire.flush_outbound()
+    # No outbound was queued between the two calls, so the second
+    # call is a no-op (returns 0).
+    assert wire.flush_outbound() == 0

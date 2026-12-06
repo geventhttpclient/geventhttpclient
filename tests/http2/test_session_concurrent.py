@@ -44,198 +44,199 @@ def _drive_handle_until_closed(handle: HTTP2ResponseHandle) -> None:
         gevent.sleep(0)
 
 
-class TestPoolLockWithIoyield:
-    """``threading.Lock`` would deadlock when ``_open_socket`` yields
-    mid-acquire; the gevent-aware RLock must not."""
+# ``threading.Lock`` would deadlock when ``_open_socket`` yields
+# mid-acquire; the gevent-aware RLock must not.
 
-    def test_concurrent_first_call_to_open_does_not_deadlock(self) -> None:
-        pool = HTTP2ConnectionPool(insecure=True)
 
-        def slow_open(_host: str, _port: int) -> Any:
-            # Simulate the DNS/TLS work that would actually yield in
-            # real sockets.
-            gevent.sleep(0.05)
+def test_concurrent_first_call_to_open_does_not_deadlock() -> None:
+    pool = HTTP2ConnectionPool(insecure=True)
 
-            # Return a fake socket that satisfies the surface
-            # ``HTTP2Session.flush_outbound`` uses.
-            class _S:
-                def settimeout(self, _t: float) -> None:
-                    pass
+    def slow_open(_host: str, _port: int) -> Any:
+        # Simulate the DNS/TLS work that would actually yield in
+        # real sockets.
+        gevent.sleep(0.05)
 
-                def sendall(self, _data: bytes) -> None:
-                    pass
+        # Return a fake socket that satisfies the surface
+        # ``HTTP2Session.flush_outbound`` uses.
+        class _S:
+            def settimeout(self, _t: float) -> None:
+                pass
 
-                def close(self) -> None:
-                    pass
+            def sendall(self, _data: bytes) -> None:
+                pass
 
-            return _S()
+            def close(self) -> None:
+                pass
 
-        pool._open_socket = slow_open  # type: ignore[assignment]
+        return _S()
 
-        # Spawn two greenlets racing on the same (host, port) key.
-        results: list[Any] = []
-        errors: list[BaseException] = []
+    pool._open_socket = slow_open  # type: ignore[assignment]
 
-        def worker() -> None:
+    # Spawn two greenlets racing on the same (host, port) key.
+    results: list[Any] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            results.append(pool.get_session("example.com", 443))
+        except BaseException as e:
+            errors.append(e)
+
+    g1 = gevent.spawn(worker)
+    g2 = gevent.spawn(worker)
+    # Five seconds is well above the 0.05s sleep of slow_open.
+    gevent.joinall([g1, g2], timeout=5.0)
+    pool.close()
+    # Both greenlets must share the same session object (one
+    # underlying socket per host). With ``threading.Lock`` and a
+    # yielding ``_open_socket`` the second greenlet would
+    # deadlock and never return.
+    assert len(results) == 2, f"expected 2 sessions, got {len(results)} (errors={errors!r})"
+    assert not errors, f"errors: {errors}"
+    assert results[0] is results[1]
+
+
+# Greenlets calling ``drive_once`` on one session take turns
+# reading from the socket.
+
+
+def test_two_greenlets_pump_same_session_without_deadlock() -> None:
+    fs = FakeSocket()
+    client_sock = fs.side_a()
+    server_sock = fs.side_b()
+
+    session = HTTP2Session(client_sock)
+    server_session = FakeServerSession()
+    server_events: list[Any] = []
+
+    def on_request(stream_id: int, headers_list: list[Any]) -> None:
+        _server_replies_with(server_sock, server_session, stream_id, 200, b"hi")
+
+    _server_drive(server_sock, server_session, server_events, on_request)
+
+    # Two concurrent requests on the same session.
+    h1 = session.submit_request("GET", "/a", "example.com")
+    h2 = session.submit_request("GET", "/b", "example.com")
+
+    # Both greenlets pump the same session concurrently.
+    g1 = gevent.spawn(_drive_handle_until_closed, h1)
+    g2 = gevent.spawn(_drive_handle_until_closed, h2)
+
+    # Server-side pump runs in a third greenlet so both responses
+    # can be served.
+    def server_loop() -> None:
+        deadline = gevent.hub.get_hub().loop.now() + 5.0
+        while not (h1.is_closed and h2.is_closed):
+            if gevent.hub.get_hub().loop.now() > deadline:
+                pytest.fail("server did not serve both requests in 5s")
             try:
-                results.append(pool.get_session("example.com", 443))
-            except BaseException as e:
-                errors.append(e)
-
-        g1 = gevent.spawn(worker)
-        g2 = gevent.spawn(worker)
-        # Five seconds is well above the 0.05s sleep of slow_open.
-        gevent.joinall([g1, g2], timeout=5.0)
-        pool.close()
-        # Both greenlets must share the same session object (one
-        # underlying socket per host). With ``threading.Lock`` and a
-        # yielding ``_open_socket`` the second greenlet would
-        # deadlock and never return.
-        assert len(results) == 2, f"expected 2 sessions, got {len(results)} (errors={errors!r})"
-        assert not errors, f"errors: {errors}"
-        assert results[0] is results[1]
-
-
-class TestSessionDriveLock:
-    """Greenlets calling ``drive_once`` on one session take turns
-    reading from the socket."""
-
-    def test_two_greenlets_pump_same_session_without_deadlock(self) -> None:
-        fs = FakeSocket()
-        client_sock = fs.side_a()
-        server_sock = fs.side_b()
-
-        session = HTTP2Session(client_sock)
-        server_session = FakeServerSession()
-        server_events: list[Any] = []
-
-        def on_request(stream_id: int, headers_list: list[Any]) -> None:
-            _server_replies_with(server_sock, server_session, stream_id, 200, b"hi")
-
-        _server_drive(server_sock, server_session, server_events, on_request)
-
-        # Two concurrent requests on the same session.
-        h1 = session.submit_request("GET", "/a", "example.com")
-        h2 = session.submit_request("GET", "/b", "example.com")
-
-        # Both greenlets pump the same session concurrently.
-        g1 = gevent.spawn(_drive_handle_until_closed, h1)
-        g2 = gevent.spawn(_drive_handle_until_closed, h2)
-
-        # Server-side pump runs in a third greenlet so both responses
-        # can be served.
-        def server_loop() -> None:
-            deadline = gevent.hub.get_hub().loop.now() + 5.0
-            while not (h1.is_closed and h2.is_closed):
-                if gevent.hub.get_hub().loop.now() > deadline:
-                    pytest.fail("server did not serve both requests in 5s")
-                try:
-                    _server_drive(server_sock, server_session, server_events, on_request)
-                except OSError as e:
-                    if e.errno != errno.EAGAIN:
-                        raise
-                gevent.sleep(0)
-
-        gs = gevent.spawn(server_loop)
-        gevent.joinall([g1, g2, gs], timeout=5.0)
-
-        assert h1.is_closed
-        assert h2.is_closed
-        assert h1.status_code == 200
-        assert h2.status_code == 200
-
-    def test_handle_dict_drops_on_close(self) -> None:
-        """Completed handles must not stay in ``session._handles`` for
-        the whole session life."""
-        fs = FakeSocket()
-        client_sock = fs.side_a()
-        server_sock = fs.side_b()
-
-        session = HTTP2Session(client_sock)
-        server_session = FakeServerSession()
-        server_events: list[Any] = []
-
-        def on_request(stream_id: int, headers_list: list[Any]) -> None:
-            _server_replies_with(server_sock, server_session, stream_id, 200, b"x")
-
-        _server_drive(server_sock, server_session, server_events, on_request)
-        handles = [session.submit_request("GET", f"/{i}", "example.com") for i in range(5)]
-
-        # Spawn the server-pump as a sibling greenlet; this lets the
-        # client pump forward progress in parallel.
-        def server_loop() -> None:
-            deadline = gevent.hub.get_hub().loop.now() + 5.0
-            while session._handles or not all(h.is_closed for h in handles):
-                if gevent.hub.get_hub().loop.now() > deadline:
-                    pytest.fail("server loop deadline")
                 _server_drive(server_sock, server_session, server_events, on_request)
-                gevent.sleep(0)
+            except OSError as e:
+                if e.errno != errno.EAGAIN:
+                    raise
+            gevent.sleep(0)
 
-        gs = gevent.spawn(server_loop)
-        try:
-            for h in handles:
-                _drive_handle_until_closed(h)
-        finally:
-            gs.join(timeout=5.0)
-        assert session._handles == {}, (
-            f"completed streams leaked into _handles: {sorted(session._handles)}"
+    gs = gevent.spawn(server_loop)
+    gevent.joinall([g1, g2, gs], timeout=5.0)
+
+    assert h1.is_closed
+    assert h2.is_closed
+    assert h1.status_code == 200
+    assert h2.status_code == 200
+
+
+def test_handle_dict_drops_on_close() -> None:
+    """Completed handles must not stay in ``session._handles`` for
+    the whole session life."""
+    fs = FakeSocket()
+    client_sock = fs.side_a()
+    server_sock = fs.side_b()
+
+    session = HTTP2Session(client_sock)
+    server_session = FakeServerSession()
+    server_events: list[Any] = []
+
+    def on_request(stream_id: int, headers_list: list[Any]) -> None:
+        _server_replies_with(server_sock, server_session, stream_id, 200, b"x")
+
+    _server_drive(server_sock, server_session, server_events, on_request)
+    handles = [session.submit_request("GET", f"/{i}", "example.com") for i in range(5)]
+
+    # Spawn the server-pump as a sibling greenlet; this lets the
+    # client pump forward progress in parallel.
+    def server_loop() -> None:
+        deadline = gevent.hub.get_hub().loop.now() + 5.0
+        while session._handles or not all(h.is_closed for h in handles):
+            if gevent.hub.get_hub().loop.now() > deadline:
+                pytest.fail("server loop deadline")
+            _server_drive(server_sock, server_session, server_events, on_request)
+            gevent.sleep(0)
+
+    gs = gevent.spawn(server_loop)
+    try:
+        for h in handles:
+            _drive_handle_until_closed(h)
+    finally:
+        gs.join(timeout=5.0)
+    assert session._handles == {}, (
+        f"completed streams leaked into _handles: {sorted(session._handles)}"
+    )
+
+
+# Trailer HEADERS must be collected in the trailer list instead of
+# overwriting the response headers.
+
+
+def test_trailers_do_not_overwrite_headers() -> None:
+    fs = FakeSocket()
+    client_sock = fs.side_a()
+    server_sock = fs.side_b()
+
+    session = HTTP2Session(client_sock)
+    server_session = FakeServerSession()
+    server_events: list[Any] = []
+
+    def on_request(stream_id: int, headers_list: list[Any]) -> None:
+        # Server reply: HEADERS+DATA+trailer HEADERS (RFC 9113 §8.1).
+        response = server_session.submit_response(
+            stream_id,
+            [
+                (":status", "200"),
+                ("content-type", "text/plain"),
+            ],
+            with_body=True,
         )
+        response += server_session.submit_data(
+            stream_id,
+            b"body",
+            end_stream=False,
+        )
+        response += server_session.submit_trailer(
+            stream_id,
+            [("x-checksum", "deadbeef")],
+        )
+        server_sock.sendall(response)
 
+    _server_drive(server_sock, server_session, server_events, on_request)
+    handle = session.submit_request("GET", "/", "example.com")
 
-class TestTrailerHandling:
-    """Trailer HEADERS must be collected in the trailer list instead of
-    overwriting the response headers."""
+    # Spawn the server-pump as a sibling greenlet.
+    def server_loop() -> None:
+        deadline = gevent.hub.get_hub().loop.now() + 5.0
+        while not handle.is_closed:
+            if gevent.hub.get_hub().loop.now() > deadline:
+                pytest.fail("server loop deadline")
+            _server_drive(server_sock, server_session, server_events, on_request)
+            gevent.sleep(0)
 
-    def test_trailers_do_not_overwrite_headers(self) -> None:
-        fs = FakeSocket()
-        client_sock = fs.side_a()
-        server_sock = fs.side_b()
+    gs = gevent.spawn(server_loop)
+    try:
+        _drive_handle_until_closed(handle)
+    finally:
+        gs.join(timeout=5.0)
 
-        session = HTTP2Session(client_sock)
-        server_session = FakeServerSession()
-        server_events: list[Any] = []
-
-        def on_request(stream_id: int, headers_list: list[Any]) -> None:
-            # Server reply: HEADERS+DATA+trailer HEADERS (RFC 9113 §8.1).
-            response = server_session.submit_response(
-                stream_id,
-                [
-                    (":status", "200"),
-                    ("content-type", "text/plain"),
-                ],
-                with_body=True,
-            )
-            response += server_session.submit_data(
-                stream_id,
-                b"body",
-                end_stream=False,
-            )
-            response += server_session.submit_trailer(
-                stream_id,
-                [("x-checksum", "deadbeef")],
-            )
-            server_sock.sendall(response)
-
-        _server_drive(server_sock, server_session, server_events, on_request)
-        handle = session.submit_request("GET", "/", "example.com")
-
-        # Spawn the server-pump as a sibling greenlet.
-        def server_loop() -> None:
-            deadline = gevent.hub.get_hub().loop.now() + 5.0
-            while not handle.is_closed:
-                if gevent.hub.get_hub().loop.now() > deadline:
-                    pytest.fail("server loop deadline")
-                _server_drive(server_sock, server_session, server_events, on_request)
-                gevent.sleep(0)
-
-        gs = gevent.spawn(server_loop)
-        try:
-            _drive_handle_until_closed(handle)
-        finally:
-            gs.join(timeout=5.0)
-
-        assert handle.status_code == 200
-        assert ("content-type", "text/plain") in handle.headers
-        # The trailer must end up in the trailers tuple, not the headers.
-        assert handle.trailers == [("x-checksum", "deadbeef")]
-        assert not any(name == "x-checksum" for name, _ in handle.headers)
+    assert handle.status_code == 200
+    assert ("content-type", "text/plain") in handle.headers
+    # The trailer must end up in the trailers tuple, not the headers.
+    assert handle.trailers == [("x-checksum", "deadbeef")]
+    assert not any(name == "x-checksum" for name, _ in handle.headers)

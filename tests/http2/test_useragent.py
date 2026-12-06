@@ -49,100 +49,104 @@ def _ua_server():
             ua.close()
 
 
-class TestUserAgentH2:
-    def test_get_returns_json_body(self, _ua_server) -> None:
-        ua, port = _ua_server
-        r = ua.urlopen(f"https://127.0.0.1:{port}/get", method="GET")
-        assert r.status_code == 200
-        import json
+def test_get_returns_json_body(_ua_server) -> None:
+    ua, port = _ua_server
+    r = ua.urlopen(f"https://127.0.0.1:{port}/get", method="GET")
+    assert r.status_code == 200
+    import json
 
-        body = json.loads(r.content)
-        assert body == {"hello": "http2", "method": "GET", "path": "/get"}
-
-    def test_response_headers_use_headers_multimap(self, _ua_server) -> None:
-        ua, port = _ua_server
-        r = ua.urlopen(f"https://127.0.0.1:{port}/get", method="GET")
-        assert r.headers.get("content-type") == "application/json"
-        # ``Headers`` supports ``getlist`` for duplicate-header aware
-        # access (e.g. ``Set-Cookie``).
-        assert hasattr(r.headers, "getlist")
-
-    def test_post_with_str_payload(self, _ua_server) -> None:
-        ua, port = _ua_server
-        # The UserAgent h2 path must
-        # accept a string payload and ship it as bytes.
-        r = ua.urlopen(
-            f"https://127.0.0.1:{port}/post",
-            method="POST",
-            payload="raw-string-body",
-        )
-        assert r.status_code == 200
-        import json
-
-        body = json.loads(r.content)
-        assert body["method"] == "POST"
-        assert body["path"] == "/post"
-
-    def test_post_with_dict_payload_urlencoded(self, _ua_server) -> None:
-        ua, port = _ua_server
-        # Dict payloads get urlencoded the same way as the h1 path.
-        r = ua.urlopen(
-            f"https://127.0.0.1:{port}/post",
-            method="POST",
-            payload={"key": "value", "n": "1"},
-        )
-        assert r.status_code == 200
-
-    def test_two_requests_share_one_session(self, _ua_server) -> None:
-        ua, port = _ua_server
-        r1 = ua.urlopen(f"https://127.0.0.1:{port}/get", method="GET")
-        r2 = ua.urlopen(f"https://127.0.0.1:{port}/get", method="GET")
-        assert r1.status_code == 200
-        assert r2.status_code == 200
-        # The pool should have exactly one h2 session cached for the
-        # host:port pair.
-        client = ua.clientpool.clients[("127.0.0.1", port)]  # type: ignore[attr-defined]
-        h2_pool = client._h2_pool
-        assert h2_pool is not None
-        assert len(h2_pool._sessions) == 1
-
-    def test_post_body_reaches_server(self) -> None:
-        """The body echoed by the server proves that the h2 client
-        actually shipped the body bytes."""
-        captured: dict[str, bytes] = {}
-
-        def handler(method, path, headers, body):
-            captured["body"] = body
-            return {
-                "status": 200,
-                "headers": [("content-type", "text/plain")],
-                "body": b"received",
-            }
-
-        with H2TestServer(
-            config=H2ServerConfig(handler=handler),
-        ) as server:
-            ua = UserAgent(http2=True, insecure=True)
-            try:
-                r = ua.urlopen(
-                    f"https://127.0.0.1:{server.port}/upload",
-                    method="POST",
-                    payload="the request body",
-                )
-            finally:
-                ua.close()
-        assert r.status_code == 200
-        assert captured.get("body") == b"the request body"
+    body = json.loads(r.content)
+    assert body == {"hello": "http2", "method": "GET", "path": "/get"}
 
 
-class TestUserAgentH2FailureModes:
-    """Negative paths, without a server to talk to."""
+def test_response_headers_use_headers_multimap(_ua_server) -> None:
+    ua, port = _ua_server
+    r = ua.urlopen(f"https://127.0.0.1:{port}/get", method="GET")
+    assert r.headers.get("content-type") == "application/json"
+    # ``Headers`` supports ``getlist`` for duplicate-header aware
+    # access (e.g. ``Set-Cookie``).
+    assert hasattr(r.headers, "getlist")
 
-    def test_connection_refused_raises(self) -> None:
+
+def test_post_with_str_payload(_ua_server) -> None:
+    ua, port = _ua_server
+    # The UserAgent h2 path must
+    # accept a string payload and ship it as bytes.
+    r = ua.urlopen(
+        f"https://127.0.0.1:{port}/post",
+        method="POST",
+        payload="raw-string-body",
+    )
+    assert r.status_code == 200
+    import json
+
+    body = json.loads(r.content)
+    assert body["method"] == "POST"
+    assert body["path"] == "/post"
+
+
+def test_post_with_dict_payload_urlencoded(_ua_server) -> None:
+    ua, port = _ua_server
+    # Dict payloads get urlencoded the same way as the h1 path.
+    r = ua.urlopen(
+        f"https://127.0.0.1:{port}/post",
+        method="POST",
+        payload={"key": "value", "n": "1"},
+    )
+    assert r.status_code == 200
+
+
+def test_two_requests_share_one_session(_ua_server) -> None:
+    ua, port = _ua_server
+    r1 = ua.urlopen(f"https://127.0.0.1:{port}/get", method="GET")
+    r2 = ua.urlopen(f"https://127.0.0.1:{port}/get", method="GET")
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    # The pool should have exactly one h2 session cached for the
+    # host:port pair.
+    client = ua.clientpool.clients[("127.0.0.1", port)]  # type: ignore[attr-defined]
+    h2_pool = client._h2_pool
+    assert h2_pool is not None
+    assert len(h2_pool._sessions) == 1
+
+
+def test_post_body_reaches_server() -> None:
+    """The body echoed by the server proves that the h2 client
+    actually shipped the body bytes."""
+    captured: dict[str, bytes] = {}
+
+    def handler(method, path, headers, body):
+        captured["body"] = body
+        return {
+            "status": 200,
+            "headers": [("content-type", "text/plain")],
+            "body": b"received",
+        }
+
+    with H2TestServer(
+        config=H2ServerConfig(handler=handler),
+    ) as server:
         ua = UserAgent(http2=True, insecure=True)
         try:
-            with pytest.raises(Exception):
-                # Closed port -> connection refused.
-                ua.urlopen("https://127.0.0.1:1/", method="GET")
+            r = ua.urlopen(
+                f"https://127.0.0.1:{server.port}/upload",
+                method="POST",
+                payload="the request body",
+            )
         finally:
             ua.close()
+    assert r.status_code == 200
+    assert captured.get("body") == b"the request body"
+
+
+# Negative paths, without a server to talk to.
+
+
+def test_connection_refused_raises() -> None:
+    ua = UserAgent(http2=True, insecure=True)
+    try:
+        with pytest.raises(Exception):
+            # Closed port -> connection refused.
+            ua.urlopen("https://127.0.0.1:1/", method="GET")
+    finally:
+        ua.close()
