@@ -24,12 +24,10 @@ import gc  # noqa: E402
 import pytest  # noqa: E402
 
 _GC_MODE = os.environ.get("GHC_GC", "")
-if _GC_MODE == "disable":
-    gc.disable()
 
 
 @pytest.fixture(autouse=True)
-def _debug_gc():
+def _debug_gc(request):
     yield
-    if _GC_MODE == "collect":
+    if _GC_MODE and any(part in request.node.nodeid for part in _GC_MODE.split(",")):
         gc.collect()

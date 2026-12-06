@@ -11,11 +11,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: ""}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "collect"}
-          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "disable"}
-          - {variant: baseline, python: '3.15', select: "not test_nothing", gc: "collect"}
-          - {variant: baseline, python: '3.15', select: "not test_nothing", gc: "disable"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_alpn"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_pool"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_request"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_response"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_session.py"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_session_concurrent"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_session_failures"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_spec"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_tls"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_useragent"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_idle_session,test_busy_session"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing", gc: "test_session_failures,test_session.py,test_session_concurrent,test_pool,test_response"}
     steps:
       - uses: actions/checkout@v6
         with:
