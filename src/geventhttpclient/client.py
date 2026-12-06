@@ -718,7 +718,7 @@ class HTTPClient:
     ) -> HTTPSocketPoolResponse:
         return self.request(METHOD_OPTIONS, request_uri, headers=headers)
 
-    # -- HTTP/2 dispatch (Sprint 3b) --------------------------------------
+    # -- HTTP/2 dispatch ---------------------------------------------------
 
     HTTP_2 = "HTTP/2.0"
 
@@ -735,27 +735,27 @@ class HTTPClient:
         """Submit a request over HTTP/2 and block until the response
         handle is closed.
 
-        Synchronous convenience over the pull-API of
-        :class:`HTTP2ResponseHandle`: spins the pump until the stream
-        becomes closed or the timeout expires.
+        Synchronous convenience over
+        :meth:`HTTP2Session.wait_for_response`: waits until the stream
+        is closed or the timeout expires.
 
-        ALPN-aware auto-fallback (Phase 6 + review_http2_3.md H1):
+        ALPN-aware auto-fallback:
         when the peer did not negotiate ``h2`` we silently retry on
         the HTTP/1.1 pool. Callers therefore do not need a ``version``
         switch -- opt into HTTP/2 by setting ``http2=True`` on
         the client, and let the transport pick the protocol that
         actually works.
 
-        ``max_retries`` (Sprint 3c) limits automatic retries of
+        ``max_retries`` limits automatic retries of
         **connection errors only** for idempotent methods. RFC 9110
         §9.2.2 forbids retries of POST/PATCH after a network error,
         and **timeouts are never retried** -- they indicate that the
         peer may have processed the request but we never saw its
         response, so silently replaying it is unsafe.
 
-        Raises :class:`HTTP2Error` on transport failures (review_http2_3
-        H3) so callers can ``except ConnectionError`` uniformly across
-        HTTP/1.1 and HTTP/2.
+        Raises :class:`HTTP2Error` on transport failures, so callers
+        can ``except ConnectionError`` uniformly across HTTP/1.1 and
+        HTTP/2.
 
         Behaviour mirrors httpx ``http2=True``: opt-in per client, no
         extra per-request knob.
@@ -774,12 +774,11 @@ class HTTPClient:
         )
         scheme = PROTO_HTTPS if self.ssl else PROTO_HTTP
         port = self.port or (443 if self.ssl else 80)
-        # Buffer the body once (in-Memory MVP — Phase 5 may switch to
-        # tempfile for large uploads). The buffer is replayed on every
-        # retry of an idempotent request.
+        # Buffer the body once, in memory. The buffer is replayed on
+        # every retry of an idempotent request.
         body_bytes = bytes(body) if body is not None else None
 
-        # httpx-style auto-fallback (review_http2_3.md H1 + Phase 6):
+        # httpx-style auto-fallback:
         # we always try h2 first because the user opted into the h2
         # pool, but if the peer's ALPN chose http/1.1 we close that
         # socket and fall back to the HTTP/1.1 pool. There is no
@@ -801,8 +800,8 @@ class HTTPClient:
                     # Peer chose HTTP/1.1: drop exactly this session
                     # (its preface has already been written to the
                     # socket -- the connection is unusable for h1 so
-                    # we close the socket and start fresh). Review N1:
-                    # drop by identity, not "any pooled session".
+                    # we close the socket and start fresh). Dropped by
+                    # identity, not "any pooled session".
                     self._h2_pool.drop_session(session)  # type: ignore[attr-defined]
                     return self._http1_fallback(method, request_uri, body_bytes, headers)
                 handle = session.submit_request(

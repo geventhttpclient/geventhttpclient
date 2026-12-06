@@ -755,7 +755,7 @@ class UserAgent:
 
     def _urlopen(self, request: CompatRequest) -> CompatResponse:
         client = self.clientpool.get_client(request.url_split)
-        # httpx-style auto-fallback (review_http2_3.md H1 + Phase 6):
+        # httpx-style auto-fallback:
         # the user opted into ``http2=True`` on the client, so
         # we route through ``_urlopen_h2`` whenever the request uses
         # TLS. The h2 path performs its own ALPN-aware fallback to
@@ -784,10 +784,8 @@ class UserAgent:
         same origin. Cross-origin redirects fall through to the
         HTTPClientPool and create a new h2 session.
 
-        ``version`` controls ALPN dispatch: ``"auto"`` falls back to
-        HTTP/1.1 if the peer did not negotiate ``h2``; ``"2"`` forces
-        HTTP/2 and raises otherwise; ``"1.1"`` short-circuits to the
-        HTTP/1.1 path before opening an h2 session.
+        If the peer does not negotiate ``h2`` via ALPN, the request
+        falls back to HTTP/1.1.
         """
         payload = request.payload
         # Match the HTTP/1.1 path's payload normalisation in
@@ -795,7 +793,7 @@ class UserAgent:
         # ``bytes`` (with a matching Content-Type header the caller
         # already set via ``_make_request``). Iterables are buffered
         # into a single ``bytes`` so the h2 client sends a single
-        # DATA frame instead of a stream (review_http2_3.md H1).
+        # DATA frame instead of a stream.
         body: bytes | None = None
         if isinstance(payload, (bytes, bytearray, memoryview)):
             body = bytes(payload)
@@ -815,7 +813,7 @@ class UserAgent:
             body = bytes(buf)
         elif payload is not None and hasattr(payload, "read"):
             body = payload.read()
-        # Per-request timeout (review_http2_3.md H2): default to the
+        # Per-request timeout: default to the
         # connection pool's network_timeout when the request did not
         # set one explicitly. Without a deadline, ``request_h2``'s
         # pump loop waits forever for a response that never comes.

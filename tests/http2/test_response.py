@@ -1,7 +1,7 @@
 """Tests for :mod:`geventhttpclient.http2.response`.
 
 Covers the :class:`HTTP2Response` read/iter API and the retry logic in
-:meth:`HTTPClient.request_h2` (Sprint 3c).
+:meth:`HTTPClient.request_h2`.
 """
 
 import sys
@@ -131,11 +131,11 @@ class TestIterContent:
         assert b"".join(r.iter_content()) == b"chunk-1-chunk-2-chunk-3"
 
 
-class TestReviewHttp2_3Regressions:
-    """Regression tests for review_http2_3.md."""
+class TestReadRegressions:
+    """Regression tests for cursor and body cache handling."""
 
     def test_read_without_arg_returns_remainder(self) -> None:
-        """M1: ``read()`` with no argument must return the remainder,
+        """``read()`` with no argument must return the remainder,
         not the full body (reset cursor bug)."""
         h = _make_round_trip(b"0123456789")
         r = HTTP2Response(h)
@@ -145,7 +145,7 @@ class TestReviewHttp2_3Regressions:
         assert r.read() == b""
 
     def test_iter_lines_across_chunk_boundary(self) -> None:
-        """M2: a ``\\r\\n`` straddling a chunk boundary must produce one
+        """A ``\\r\\n`` straddling a chunk boundary must produce one
         line, not a phantom empty one."""
         body = b"a" * 4095 + b"\r\nb"
         h = _make_round_trip(body)
@@ -154,7 +154,7 @@ class TestReviewHttp2_3Regressions:
         assert lines == [b"a" * 4095, b"b"]
 
     def test_readline_does_not_eat_remainder(self) -> None:
-        """M3: ``HTTP2SocketResponseBridge.readline`` must leave the
+        """``HTTP2SocketResponseBridge.readline`` must leave the
         rest of the body for subsequent ``read()`` calls."""
         from geventhttpclient.http2.response import HTTP2SocketResponseBridge
 
@@ -165,7 +165,7 @@ class TestReviewHttp2_3Regressions:
         assert bridge.read() == b"zeile2\r\nzeile3"
 
     def test_body_cache_picks_up_late_data_frames(self) -> None:
-        """Klein (review part 3): reading before the stream ended used
+        """Reading before the stream ended used
         to freeze the body cache -- a later DATA frame was invisible
         and repeated reads kept returning the stale partial body.
         The cache must rebuild as ``unread remainder + new parts``

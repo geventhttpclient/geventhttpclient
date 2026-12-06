@@ -251,7 +251,7 @@ class TestTrailer:
                     "GET",
                     "/",
                 )
-                # Review part 2 finding #4: trailers in their own field,
+                # Trailers live in their own field,
                 # headers without the trailer fields.
                 assert handle.body == b"hello"
                 # The bridge does not expose trailers directly; verify
@@ -262,7 +262,7 @@ class TestTrailer:
                 client.close()
 
     def test_trailer_with_zero_body_keeps_status_200(self) -> None:
-        """M7 (review part 3): a HEADERS block at ``END_STREAM`` on a
+        """A HEADERS block at ``END_STREAM`` on a
         stream whose body is also empty is *trailer-only* and must
         not consume the ``:status`` pseudo-header."""
 
@@ -295,7 +295,7 @@ class TestInformational:
     """1xx informational responses (RFC 9113 §8.1.1)."""
 
     def test_early_hints_surface_and_dont_overwrite_status(self) -> None:
-        """M8 (review part 3): 103 Early Hints precedes 200 OK and
+        """103 Early Hints precedes 200 OK and
         does not become the final ``status_code``."""
 
         def handler(method, path, headers, body):

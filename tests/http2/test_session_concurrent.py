@@ -145,8 +145,8 @@ class TestSessionDriveLock:
         assert h2.status_code == 200
 
     def test_handle_dict_drops_on_close(self) -> None:
-        """Review part 2 finding #3: completed handles were kept in
-        ``session._handles`` for the whole session life."""
+        """Completed handles must not stay in ``session._handles`` for
+        the whole session life."""
         fs = FakeSocket()
         client_sock = fs.side_a()
         server_sock = fs.side_b()
@@ -183,8 +183,8 @@ class TestSessionDriveLock:
 
 
 class TestTrailerHandling:
-    """Review part 2 finding #4: trailer HEADERS overwrote response
-    headers instead of being merged into the trailer list."""
+    """Trailer HEADERS must be collected in the trailer list instead of
+    overwriting the response headers."""
 
     def test_trailers_do_not_overwrite_headers(self) -> None:
         fs = FakeSocket()

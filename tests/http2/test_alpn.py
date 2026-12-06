@@ -162,7 +162,7 @@ class TestALPNNeverForcesH2:
 
 
 class TestErrorTaxonomy:
-    """K2 (review): every h2 transport failure must surface as a
+    """Every h2 transport failure must surface as a
     ``ConnectionError`` so ``except ConnectionError`` catches h1 and
     h2 uniformly."""
 
