@@ -45,11 +45,15 @@ jobs:
             echo "=== iteration $i"
             "$CDB" -o -g -G -c "!peb; .echo ===STACK; kb 100; .echo ===ANALYZE; !analyze -v; .echo ===MODULES; lm; q" \
               .venv/Scripts/python.exe -X faulthandler -m pytest tests/http2 -m "not network" -v -p no:cacheprovider > out.txt 2>&1 || true
-            grep -a "passed\|failed" out.txt | tail -1
+            (grep -a " passed\| failed" out.txt || true) | tail -1
+            wc -c out.txt
             if grep -aq "===STACK" out.txt; then
               echo "DEBUGGER BREAK in iteration $i"
               grep -an "PASSED\|FAILED" out.txt | tail -3
               sed -n '/===STACK/,$p' out.txt | head -400
               exit 1
+            fi
+            if ! grep -aq " passed" out.txt; then
+              echo "NO RESULT in iteration $i"; head -40 out.txt; echo ...; tail -60 out.txt; exit 1
             fi
           done
