@@ -3,40 +3,55 @@ name: Tests
 on: [push]
 
 jobs:
-  gevent-repro:
+  gevent-patch:
     name: ${{ matrix.label }}
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {label: normal-heap-py314, pageheap: false, python: '3.14'}
-          - {label: normal-heap-py313, pageheap: false, python: '3.13'}
-          - {label: page-heap-py314, pageheap: true, python: '3.14'}
+          - {label: unpatched-pageheap-py314, patched: false, pageheap: true, python: '3.14'}
+          - {label: patched-pageheap-py314, patched: true, pageheap: true, python: '3.14'}
+          - {label: patched-pageheap-py313, patched: true, pageheap: true, python: '3.13'}
+          - {label: patched-normal-heap-py314, patched: true, pageheap: false, python: '3.14'}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - name: Install gevent only
-        run: python -m pip install gevent
+      - name: Install gevent
+        run: python -m pip install gevent==26.9.0
+      - name: Apply the patch
+        shell: bash
+        run: |
+          SP=$(python -c "import gevent, os; print(os.path.dirname(gevent.__file__))")
+          cp debug/patched_test__timeout.py "$SP/tests/test__timeout.py"
+          if [ "${{ matrix.patched }}" = "true" ]; then cp debug/patched_timeout.py "$SP/timeout.py"; fi
       - name: Enable full page heap for python.exe
         if: ${{ matrix.pageheap }}
         shell: cmd
         run: |
           reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\python.exe" /v GlobalFlag /t REG_DWORD /d 0x02000000 /f
           reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\python.exe" /v PageHeapFlags /t REG_DWORD /d 0x3 /f
-      - name: Run the reproducer
+      - name: Reproducer
         shell: bash
         run: |
-          python -c "import sys, gevent, greenlet; print(sys.version); print('gevent', gevent.__version__, 'greenlet', greenlet.__version__)"
-          crashed=0
-          for i in 1 2 3 4 5 6 7 8 9 10; do
-            rc=0
-            python -X faulthandler debug/gevent_repro.py > out.txt 2>&1 || rc=$?
-            echo "run $i: exit code $rc: $(tail -1 out.txt | cut -c1-100)"
-            if [ "$rc" != "0" ]; then crashed=$((crashed+1)); [ "$crashed" = "1" ] && head -30 out.txt; fi
+          failed=0
+          for i in 1 2 3; do
+            rc=0; python -X faulthandler debug/gevent_repro.py > out.txt 2>&1 || rc=$?
+            echo "reproducer run $i: exit code $rc: $(tail -1 out.txt | cut -c1-100)"
+            [ "$rc" = "0" ] || { failed=1; head -14 out.txt; }
           done
-          echo "crashed in $crashed of 10 runs"
-          [ "$crashed" = "0" ]
+          echo "REPRODUCER_FAILED=$failed" >> "$GITHUB_ENV"
+      - name: gevent timeout tests
+        shell: bash
+        run: |
+          failed=0
+          for m in test__timeout test__api_timeout test__queue test__event test__hub test__socket_timeout test__greenlet test__pool; do
+            rc=0; python -X faulthandler -m gevent.tests.$m > out.txt 2>&1 || rc=$?
+            echo "$m: exit code $rc: $(tail -1 out.txt | cut -c1-100)"
+            [ "$rc" = "0" ] || { failed=1; grep -E "^(FAIL|ERROR)|fatal exception|AssertionError" out.txt | head -12; }
+          done
+          echo "reproducer failed: $REPRODUCER_FAILED, tests failed: $failed"
+          [ "$failed" = "0" ] && [ "$REPRODUCER_FAILED" = "0" ]
