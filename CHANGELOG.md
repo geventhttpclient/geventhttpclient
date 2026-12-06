@@ -3,6 +3,19 @@
 API changes, deprecations and notable fixes. CI and packaging noise is
 left out unless it affects users of the package.
 
+## Unreleased
+
+### Added
+
+- Experimental HTTP/2 support, opt-in with `http2=True` on
+  `UserAgent`, `Session`, `HTTPClient`, `HTTPClientPool` and
+  `httpx.Client`. It needs the optional
+  [ngh2](https://pypi.org/project/ngh2/) package, installed with the
+  `http2` extra: `pip install "geventhttpclient[http2]"`. ALPN picks
+  the protocol, HTTP/1.1 fallback is automatic; h2 transport errors
+  raise `HTTP2Error`, a subclass of the built-in `ConnectionError`,
+  and timeouts `HTTP2TimeoutError`, which is a `TimeoutError` too
+
 ## 2.6.2 (2026-11-17)
 
 ### Changed

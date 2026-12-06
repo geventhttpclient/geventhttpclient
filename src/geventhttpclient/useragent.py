@@ -25,7 +25,8 @@ from geventhttpclient.header import (
     filter_invalid_fields,
     parse_content_type_charset,
 )
-from geventhttpclient.response import HTTPSocketResponse
+from geventhttpclient.http2.response import HTTP2Response, HTTP2SocketResponseBridge
+from geventhttpclient.response import HTTPSocketPoolResponse, HTTPSocketResponse
 from geventhttpclient.url import URL, ParamsDataType, to_key_val_list
 
 # Request payloads are passed through to the client untouched, which accepts
@@ -497,6 +498,7 @@ class UserAgent:
         headers: HeadersDataType | None = None,
         *,
         insecure: bool = False,
+        http2: bool = False,
         **kw: Any,
     ) -> None:
         self.max_redirects = int(max_redirects)
@@ -521,7 +523,11 @@ class UserAgent:
         # this constructor.
         if insecure:
             kw["insecure"] = True
-        self.clientpool = HTTPClientPool(**kw)
+        # httpx-style opt-in switch: when set, the HTTPClientPool
+        # creates HTTPClient instances with ``http2=True``.
+        # The default stays HTTP/1.1.
+        self.http2 = http2
+        self.clientpool = HTTPClientPool(http2=http2, **kw)
 
     def close(self) -> None:
         self.clientpool.close()
@@ -749,6 +755,14 @@ class UserAgent:
 
     def _urlopen(self, request: CompatRequest) -> CompatResponse:
         client = self.clientpool.get_client(request.url_split)
+        # httpx-style auto-fallback:
+        # the user opted into ``http2=True`` on the client, so
+        # we route through ``_urlopen_h2`` whenever the request uses
+        # TLS. The h2 path performs its own ALPN-aware fallback to
+        # HTTP/1.1 when the peer did not negotiate ``h2``; no
+        # per-request ``version`` knob is exposed here.
+        if client.has_http2_transport:
+            return self._urlopen_h2(request, client)
         resp = client.request(
             request.method,
             request.url_split.quoted_uri,
@@ -757,6 +771,83 @@ class UserAgent:
             headers=request.headers,
         )
         return self.response_type(resp, request=request, sent_request=resp._sent_request)
+
+    def _urlopen_h2(
+        self,
+        request: CompatRequest,
+        client: HTTPClient,
+    ) -> CompatResponse:
+        """HTTP/2 path. Synchronous; uses ``HTTPClient.request_h2``.
+
+        The h2 session lives inside ``HTTP2ConnectionPool`` so redirects
+        reuse the same multiplexed connection when they target the
+        same origin. Cross-origin redirects fall through to the
+        HTTPClientPool and create a new h2 session.
+
+        If the peer does not negotiate ``h2`` via ALPN, the request
+        falls back to HTTP/1.1.
+        """
+        payload = request.payload
+        # Match the HTTP/1.1 path's payload normalisation in
+        # :func:`_make_request`: ``str`` and ``dict`` are converted to
+        # ``bytes`` (with a matching Content-Type header the caller
+        # already set via ``_make_request``). Iterables are buffered
+        # into a single ``bytes`` so the h2 client sends a single
+        # DATA frame instead of a stream.
+        body: bytes | None = None
+        if isinstance(payload, (bytes, bytearray, memoryview)):
+            body = bytes(payload)
+        elif isinstance(payload, str):
+            body = payload.encode("utf-8")
+        elif isinstance(payload, dict):
+            # ``urlencode`` is already imported at module scope; use
+            # it to mirror the HTTP/1.1 form-encoding semantics.
+            body = urlencode(payload).encode("utf-8")
+        elif payload is not None and hasattr(payload, "read"):
+            # Before the iterable case: a file is iterable as well, but
+            # line by line, and in text mode with translated newlines.
+            content = payload.read()
+            body = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+        elif isinstance(payload, Iterable):
+            buf = bytearray()
+            for chunk in payload:
+                if isinstance(chunk, str):
+                    buf.extend(chunk.encode("utf-8"))
+                else:
+                    buf.extend(chunk)
+            body = bytes(buf)
+        # The pool's network timeout bounds the time without progress,
+        # as the socket timeout does on the HTTP/1.1 path; a response
+        # that keeps arriving may take as long as it needs.
+        result = client.request_h2(
+            request.method,
+            request.url_split.quoted_uri,
+            body=body,
+            headers=request.headers,
+            idle_timeout=client._connection_pool.network_timeout,
+        )
+        # ``request_h2`` returns either an ``HTTP2ResponseHandle`` (the
+        # h2 path) or an ``HTTPSocketPoolResponse`` (auto-fallback
+        # when the peer chose http/1.1 in the ALPN handshake).
+        if isinstance(result, HTTPSocketPoolResponse):
+            return self.response_type(
+                result,
+                request=request,
+                sent_request=result._sent_request,
+            )
+        h2_resp = HTTP2Response(result)
+        # The h2 path never sees the raw request head (the framing is
+        # internal to ngh2); the bridge carries a synthesised
+        # request line so ``_conversation_str`` debug output works.
+        bridge = HTTP2SocketResponseBridge(
+            h2_resp,
+            sent_request=f"{request.method} {request.url_split.quoted_uri} HTTP/2\r\n",
+        )
+        return self.response_type(
+            bridge,  # type: ignore[arg-type]
+            request=request,
+            sent_request=bridge._sent_request,
+        )
 
     @classmethod
     def _conversation_str(

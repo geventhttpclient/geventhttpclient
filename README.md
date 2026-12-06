@@ -31,8 +31,7 @@ requests.get("https://github.com").text
   (`py.typed`).
 
 > **What it is not:** a full replacement for `requests` or `httpx`. It covers the common cases
-> (cookies, form data, compressed bodies, proxies), but is not as feature rich, and has no HTTP/2
-> support.
+> (cookies, form data, compressed bodies, proxies), but is not as feature rich.
 
 ## Installation
 
@@ -120,7 +119,8 @@ with httpx.Client() as client:
 ```
 
 Limitations: per-request options are not plumbed through (the engine is configured at session
-level); HTTP/2 and mounts are out of scope.
+level); mounts are out of scope. HTTP/2 is configured at session level as well:
+`httpx.Client(http2=True)`, see [HTTP/2](#http2-experimental).
 
 A header whose value is `None` raises a `TypeError`, like in `httpx`.
 
@@ -151,6 +151,42 @@ import httplib2
 > `gevent.httplib` support for patching `http.client` was removed in
 > [gevent 1.0](https://github.com/surfly/gevent/commit/b45b83b1bc4de14e3c4859362825044b8e3df7d6).
 > `geventhttpclient` provides that missing functionality.
+
+## HTTP/2 (experimental)
+
+HTTP/2 is opt-in per client, mirroring `httpx`: pass `http2=True`. Nothing changes until you ask
+for it. The protocol is handled by the optional [ngh2](https://pypi.org/project/ngh2/) package
+(libnghttp2 bindings), which the `http2` extra installs:
+
+```bash
+pip install "geventhttpclient[http2]"
+```
+
+```python
+from geventhttpclient import Session
+
+with Session(http2=True) as s:
+    r = s.get("https://nghttp2.org/")
+    print(r.status_code, r.content)
+```
+
+The client then advertises ALPN `h2` and `http/1.1`, multiplexes requests over one connection when
+the server picks `h2`, and falls back to HTTP/1.1 transparently when it does not. Failures on the
+h2 path raise `HTTP2Error`, a subclass of the built-in `ConnectionError`, so
+`except ConnectionError` keeps catching both protocols; a timeout is an `HTTP2TimeoutError`, which
+is a `TimeoutError` as well. Without ngh2, `http2=True` raises an `ImportError`.
+
+Certificates are verified as for HTTP/1.1, and `insecure`, `ssl_options` and `ssl_context_factory`
+apply to both protocols. An `ssl_context_factory` has to return a new context on every call, as
+the two protocols need different ALPN settings. `network_timeout` limits the time without progress
+on a request, as it does for HTTP/1.1. Plain `http://` URLs and requests through a proxy stay on
+HTTP/1.1.
+
+Request and response bodies are held in memory as a whole; HTTP/2 is not the right choice yet for
+very large transfers.
+
+ngh2 ships wheels for Linux (x86_64, aarch64), macOS and 64-bit Windows. On other platforms, such
+as Linux ppc64le or 32-bit Windows, pip builds it from source, which needs a C compiler and CMake.
 
 ## Low-level HTTPClient
 
