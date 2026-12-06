@@ -4,18 +4,17 @@ on: [push]
 
 jobs:
   windows-debug:
-    name: ${{ matrix.variant }} py${{ matrix.python }} ${{ matrix.select }} goaway=${{ matrix.goaway }}
+    name: ${{ matrix.label }}
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline0, python: '3.14', select: "not test_nothing", gc: "", goaway: ""}
-          - {variant: baseline1, python: '3.14', select: "not test_nothing", gc: "", goaway: ""}
-          - {variant: baseline2, python: '3.14', select: "not test_nothing", gc: "", goaway: ""}
-          - {variant: baseline3, python: '3.13', select: "not test_nothing", gc: "", goaway: ""}
-          - {variant: baseline4, python: '3.13', select: "not test_nothing", gc: "", goaway: ""}
+          - {label: pageheap-cdb-1, pageheap: true}
+          - {label: pageheap-cdb-2, pageheap: true}
+          - {label: cdb-1, pageheap: false}
+          - {label: cdb-2, pageheap: false}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -24,28 +23,33 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.2.0
         with:
-          python-version: ${{ matrix.python }}
+          python-version: '3.14'
           enable-cache: true
       - name: Install project and dependencies
         run: uv sync
-      - name: Run the HTTP/2 tests repeatedly
+      - name: Enable full page heap for python.exe
+        if: ${{ matrix.pageheap }}
+        shell: cmd
+        run: |
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\python.exe" /v GlobalFlag /t REG_DWORD /d 0x02000000 /f
+          reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\python.exe" /v PageHeapFlags /t REG_DWORD /d 0x3 /f
+      - name: Run the HTTP/2 tests under the debugger
         shell: bash
         env:
-          GHC_H2_DEBUG: ${{ matrix.variant }}
-          GHC_GC: ${{ matrix.gc }}
-          GHC_GOAWAY: ${{ matrix.goaway }}
-          PYTHONMALLOC: debug
-          PYTHONTRACEMALLOC: 12
-          PYTHONFAULTHANDLER: 1
+          _NT_SYMBOL_PATH: srv*C:\sym*https://msdl.microsoft.com/download/symbols
         run: |
-          # Test failures (exit code 1) are expected for the variants; only a
-          # crash of the interpreter counts.
-          for i in $(seq 1 20); do
-            echo "=== iteration $i"; rm -f close.log
-            rc=0
-            uv run pytest tests/http2 -m "not network" -v -p no:cacheprovider -k "${{ matrix.select }}" > out.txt 2>&1 || rc=$?
-            tail -1 out.txt
-            if grep -q "fatal exception" out.txt || { [ "$rc" != "0" ] && [ "$rc" != "1" ]; }; then
-              echo "CRASH in iteration $i (exit code $rc)"; grep -n "fatal exception" -A12 out.txt | head -40; echo "--- last closes"; tail -40 close.log; echo "--- output"; grep -n "Debug memory block\|FORBIDDENBYTE\|Fatal Python error\|memory block\|bytes originally\|allocated at\|File \|was overwritten\|not all FORBIDDENBYTE" out.txt | tail -80; echo "--- tail"; tail -60 out.txt; exit 1
+          CDB="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
+          ls "$CDB" || { ls "/c/Program Files (x86)/Windows Kits/10/Debuggers" ; exit 1; }
+          .venv/Scripts/python.exe -c "import sys, ngh2, gevent; print(sys.version, sys.executable, sys._base_executable, ngh2.__file__)"
+          for i in $(seq 1 12); do
+            echo "=== iteration $i"
+            "$CDB" -o -g -G -c "!peb; .echo ===STACK; kb 100; .echo ===ANALYZE; !analyze -v; .echo ===MODULES; lm; q" \
+              .venv/Scripts/python.exe -X faulthandler -m pytest tests/http2 -m "not network" -v -p no:cacheprovider > out.txt 2>&1 || true
+            grep -a "passed\|failed" out.txt | tail -1
+            if grep -aq "===STACK" out.txt; then
+              echo "DEBUGGER BREAK in iteration $i"
+              grep -an "PASSED\|FAILED" out.txt | tail -3
+              sed -n '/===STACK/,$p' out.txt | head -400
+              exit 1
             fi
           done
