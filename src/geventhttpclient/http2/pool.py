@@ -14,12 +14,15 @@ greenlets: the caller drives the session with ``drive_once()`` until
 its response handle closes.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 import gevent.lock
 import gevent.socket
 import gevent.ssl
 
+from geventhttpclient.connectionpool import SSLConnectionPool, init_ssl_context
 from geventhttpclient.http2.errors import HTTP2ConnectionPoolError
 from geventhttpclient.http2.session import HTTP2Session
 
@@ -43,6 +46,12 @@ class HTTP2ConnectionPool:
     no-op (the session stays open for more requests). :meth:`close`
     sends a GOAWAY on every live session and closes the underlying
     sockets.
+
+    TLS is set up like in :class:`SSLConnectionPool`: the server
+    certificate is verified against the same CA bundle unless
+    ``insecure`` is set, and ``ssl_options`` (``ca_certs``,
+    ``certfile``/``keyfile``, ``ciphers``, ``server_hostname``, ...) and
+    ``ssl_context_factory`` have the same meaning.
     """
 
     def __init__(
@@ -51,6 +60,8 @@ class HTTP2ConnectionPool:
         connection_timeout: float = 5.0,
         network_timeout: float = 5.0,
         insecure: bool = False,
+        ssl_options: dict[str, Any] | None = None,
+        ssl_context_factory: Callable[..., gevent.ssl.SSLContext] | None = None,
     ) -> None:
         self._sessions: dict[_PoolKey, HTTP2Session] = {}
         # ``gevent.lock.Lock`` cooperates with the gevent hub; a plain
@@ -62,6 +73,16 @@ class HTTP2ConnectionPool:
         self.connection_timeout = connection_timeout
         self.network_timeout = network_timeout
         self.insecure = insecure
+        self.ssl_options = dict(ssl_options or {})
+        self.ssl_context = init_ssl_context(
+            ssl_context_factory or gevent.ssl.create_default_context,
+            self.ssl_options.get("ca_certs", SSLConnectionPool.default_options["ca_certs"]),
+            check_hostname=not insecure,
+            ssl_options=self.ssl_options,
+        )
+        # Offer both protocols: the server picks, and the client falls
+        # back to its HTTP/1.1 pool if the answer is not ``h2``.
+        self.ssl_context.set_alpn_protocols(["h2", "http/1.1"])
         self._closed = False
 
     def get_session(self, host: str, port: int, *, scheme: str = "https") -> HTTP2Session:
@@ -158,12 +179,14 @@ class HTTP2ConnectionPool:
             timeout=self.connection_timeout,
         )
         sock.settimeout(self.network_timeout)
-        ctx = gevent.ssl.create_default_context()
-        if self.insecure:
-            ctx.check_hostname = False
-            ctx.verify_mode = gevent.ssl.CERT_NONE
-        ctx.set_alpn_protocols(["h2", "http/1.1"])
-        sock = ctx.wrap_socket(sock, server_hostname=host)
+        server_hostname = self.ssl_options.get("server_hostname", host)
+        try:
+            sock = self.ssl_context.wrap_socket(sock, server_hostname=server_hostname)
+        except BaseException:
+            # A failed handshake (e.g. an untrusted certificate) must
+            # not leak the TCP connection.
+            sock.close()
+            raise
         if sock.selected_alpn_protocol() != "h2":
             sock.close()
             raise HTTP2ConnectionPoolError(

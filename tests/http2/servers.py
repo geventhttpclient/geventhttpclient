@@ -10,7 +10,7 @@ Two flavours:
   ``tests/http2/test_alpn.py``.
 
 Both bind the bundled self-signed cert at
-``tests/http2/certs/server.{crt,key}`` and are driven by gevent
+``tests/localhost.{crt,key}`` and are driven by gevent
 greenlets, so the calling test greenlet can interleave assertions
 between read/write events.
 
@@ -26,10 +26,6 @@ Design goals:
 """
 
 import os
-
-# Default location of the test certs. The bundled self-signed cert
-# in ``tests/certs/`` is the default; override via the environment
-# variables below to point at your own PKI.
 import socket
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -42,16 +38,19 @@ import h2.connection
 import h2.events
 import h2.exceptions
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-# Default to the bundled self-signed cert. Override with the
-# environment variables below if you have your own test PKI.
+_TESTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The bundled self-signed cert, next to the other test certificates. It
+# is issued for ``localhost`` and ``127.0.0.1`` (unlike
+# ``tests/server.crt``), so a client that trusts it can verify the test
+# servers. Override with the environment variables below if you have
+# your own test PKI.
 CERT_FILE = os.environ.get(
     "GEVENTHTTPCLIENT_TEST_CERT",
-    os.path.join(_HERE, "certs", "server.crt"),
+    os.path.join(_TESTS_DIR, "localhost.crt"),
 )
 KEY_FILE = os.environ.get(
     "GEVENTHTTPCLIENT_TEST_KEY",
-    os.path.join(_HERE, "certs", "server.key"),
+    os.path.join(_TESTS_DIR, "localhost.key"),
 )
 
 # Default response builder: returns ``{"status": int, "headers": list,
