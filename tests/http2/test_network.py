@@ -3,9 +3,9 @@
 Marked ``network``: deselected by default, needs internet access.
 Run explicitly with::
 
-    python -m pytest tests/test_http2_network.py -v
+    python -m pytest tests/http2/test_network.py -m network -v
 
-These complement the nginx-fixture tests by exercising the client
+These complement the local test-server tests by exercising the client
 against production stacks (Google GFE, GitHub, Cloudflare, nghttp2,
 httpbin): real ALPN negotiation, real HPACK dictionaries, gzip and
 brotli content encoding, redirects, and stream multiplexing on one

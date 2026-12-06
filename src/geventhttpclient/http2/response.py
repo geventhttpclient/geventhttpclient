@@ -158,7 +158,7 @@ class HTTP2Response:
         again here — the body is fully buffered on the wire side.
         Mirrors the http.client contract: a partial ``read(N)``
         advances the cursor; ``read()`` with no argument returns
-        everything from the cursor to the end (review_http2_3.md M1).
+        everything from the cursor to the end.
         """
         body = self._body_cached()
         if n is None:
@@ -176,8 +176,7 @@ class HTTP2Response:
         a buffer scan: we walk the unread portion for the separator,
         return the line up to and including it, and advance the
         cursor past it. Bytes after the separator are left for the
-        next ``read()`` / ``readline()`` call (review M3 — the
-        earlier bridge-private-attr write is gone now).
+        next ``read()`` / ``readline()`` call.
         """
         body = self._body_cached()
         start = self._cursor
@@ -274,7 +273,7 @@ class HTTP2ResponseError(RuntimeError):
 class HTTP2SocketResponseBridge:
     """Minimal ``HTTPSocketResponse`` duck-typed surface for an :class:`HTTP2Response`.
 
-    Sprint 5 lets :class:`CompatResponse` wrap the h2 response
+    Lets :class:`CompatResponse` wrap the h2 response
     unchanged: it exposes ``read``, ``readline``, ``release``,
     ``length``, ``_headers_index`` and ``get_code`` -- the small set
     ``useragent.CompatResponse`` actually touches.

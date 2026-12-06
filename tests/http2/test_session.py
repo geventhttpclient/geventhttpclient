@@ -325,9 +325,9 @@ class TestHTTP2Wire:
             wire.drive_once()
 
     def test_fatal_error_latches_the_wire(self) -> None:
-        """After a fatal failure (peer close, parser error, ...),
+        """After a fatal failure (peer close, protocol error, ...),
         drive/flush must fail fast instead of feeding the broken
-        session again (P6)."""
+        session again."""
         fs = FakeSocket()
         sock = fs.side_a()
         conn = create_client_connection()

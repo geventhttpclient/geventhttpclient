@@ -1,9 +1,9 @@
 """UserAgent h2 payload/error-taxonomy regression tests.
 
-H1 (payload normalisation) exercises ``_make_request`` without making
-a real request; H3 uses an in-process closed-port error injection.
-H2 (end-to-end timeout) is covered by the TLS-listener fixture in
-``test_alpn.py::TestErrorTaxonomy``.
+Payload normalisation exercises ``_make_request`` without making a
+real request; the error taxonomy uses an in-process closed-port error
+injection. The end-to-end timeout is covered by the TLS-listener
+fixture in ``test_alpn.py::TestErrorTaxonomy``.
 
 The network-marked ``test_request_without_timeout_uses_pool_default``
 verifies that a UserAgent round-trip against httpbingo.org succeeds

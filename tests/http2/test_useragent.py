@@ -1,8 +1,8 @@
-"""UserAgent-level tests for HTTP/2 dispatch (review_http2_3 M5).
+"""UserAgent-level tests for HTTP/2 dispatch.
 
 All tests run against the in-process ``H2TestServer`` (the
-``h2``-backed TLS+ALPN server in ``tests/http2_test_server.py``) --
-no nginx required, no external fixture. The certs are the same
+``h2``-backed TLS+ALPN server in ``tests/http2/servers.py``) --
+no external fixture. The certs are the same
 self-signed bundle used by the spec-level tests, so the only
 per-test setup cost is spinning up a server greenlet on an
 ephemeral port.
@@ -69,7 +69,7 @@ class TestUserAgentH2:
 
     def test_post_with_str_payload(self, _ua_server) -> None:
         ua, port = _ua_server
-        # H1 (review_http2_3.md H1): the UserAgent h2 path must
+        # The UserAgent h2 path must
         # accept a string payload and ship it as bytes.
         r = ua.urlopen(
             f"https://127.0.0.1:{port}/post",
@@ -136,8 +136,7 @@ class TestUserAgentH2:
 
 
 class TestUserAgentH2FailureModes:
-    """Negative paths that M5 originally missed because the tests
-    needed nginx to run."""
+    """Negative paths, without a server to talk to."""
 
     def test_connection_refused_raises(self) -> None:
         ua = UserAgent(http2=True, insecure=True)
