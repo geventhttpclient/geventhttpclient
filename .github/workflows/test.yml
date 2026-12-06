@@ -4,19 +4,17 @@ on: [push]
 
 jobs:
   windows-debug:
-    name: ${{ matrix.variant }} py${{ matrix.python }}
+    name: ${{ matrix.variant }} py${{ matrix.python }} ${{ matrix.select }}
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline, python: '3.14'}
-          - {variant: pollselect, python: '3.14'}
-          - {variant: polltimeoutrecv, python: '3.14'}
-          - {variant: pollnoflush, python: '3.14'}
-          - {variant: "pollselect,pollnoflush", python: '3.14'}
-          - {variant: nopoll, python: '3.14'}
+          - {variant: baseline, python: '3.14', select: "not test_session_is_replaced_when_the_server_went_away"}
+          - {variant: baseline, python: '3.15', select: "not test_session_is_replaced_when_the_server_went_away"}
+          - {variant: baseline, python: '3.14', select: "test_session_is_replaced_when_the_server_went_away or test_authority or test_path or test_bodies"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing"}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -39,7 +37,7 @@ jobs:
           for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
             echo "=== iteration $i"
             rc=0
-            uv run pytest tests/http2 -m "not network" -q -p no:cacheprovider > out.txt 2>&1 || rc=$?
+            uv run pytest tests/http2 -m "not network" -q -p no:cacheprovider -k "${{ matrix.select }}" > out.txt 2>&1 || rc=$?
             tail -3 out.txt
             if grep -q "fatal exception" out.txt || { [ "$rc" != "0" ] && [ "$rc" != "1" ]; }; then
               echo "CRASH in iteration $i (exit code $rc)"; grep -n "fatal exception" -A12 out.txt | head -40; exit 1
