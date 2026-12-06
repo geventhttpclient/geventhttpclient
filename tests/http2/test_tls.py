@@ -141,8 +141,10 @@ def test_session_accepts_trusted_certificate(h2_server: H2TestServer) -> None:
 
 
 def test_session_rejects_untrusted_certificate(h2_server: H2TestServer) -> None:
+    # By address: where ``localhost`` resolves to ``::1`` first, the
+    # refused connection there would be the error reported.
     with Session(http2=True) as session, pytest.raises(ssl.SSLCertVerificationError):
-        session.get(f"https://localhost:{h2_server.port}/")
+        session.get(f"https://127.0.0.1:{h2_server.port}/")
 
 
 def test_proxied_client_stays_on_http1() -> None:
