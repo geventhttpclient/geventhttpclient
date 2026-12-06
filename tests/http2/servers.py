@@ -10,7 +10,7 @@ Two flavours:
   ``tests/http2/test_alpn.py``.
 
 Both bind the bundled self-signed cert at
-``tests/localhost.{crt,key}`` and are driven by gevent
+``tests/certs/localhost.{crt,key}`` and are driven by gevent
 greenlets, so the calling test greenlet can interleave assertions
 between read/write events.
 
@@ -38,19 +38,19 @@ import h2.connection
 import h2.events
 import h2.exceptions
 
-_TESTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_CERTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "certs")
 # The bundled self-signed cert, next to the other test certificates. It
 # is issued for ``localhost`` and ``127.0.0.1`` (unlike
-# ``tests/server.crt``), so a client that trusts it can verify the test
+# ``tests/certs/server.crt``), so a client that trusts it can verify the test
 # servers. Override with the environment variables below if you have
 # your own test PKI.
 CERT_FILE = os.environ.get(
     "GEVENTHTTPCLIENT_TEST_CERT",
-    os.path.join(_TESTS_DIR, "localhost.crt"),
+    os.path.join(_CERTS_DIR, "localhost.crt"),
 )
 KEY_FILE = os.environ.get(
     "GEVENTHTTPCLIENT_TEST_KEY",
-    os.path.join(_TESTS_DIR, "localhost.key"),
+    os.path.join(_CERTS_DIR, "localhost.key"),
 )
 
 # Default response builder: returns ``{"status": int, "headers": list,
