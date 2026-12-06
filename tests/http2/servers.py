@@ -274,6 +274,11 @@ class H2TestServer:
                     elif isinstance(event, h2.events.DataReceived):
                         buf = bodies.setdefault(event.stream_id, bytearray())
                         buf.extend(event.data)
+                        # Reopen the flow-control window, or the client
+                        # stalls after the first 64 KiB of an upload.
+                        h2_conn.acknowledge_received_data(
+                            event.flow_controlled_length, event.stream_id
+                        )
                     elif isinstance(event, h2.events.StreamEnded):
                         req = pending.pop(event.stream_id, None)
                         body = bytes(bodies.pop(event.stream_id, bytearray()))
@@ -352,26 +357,17 @@ class H2TestServer:
             headers=[(":status", str(status)), *out_headers],
         )
         if out_body:
-            # Split into two frames so tests can exercise multi-frame
-            # DATA reception. A no-body request skips this entirely.
-            mid = len(out_body) // 2
-            if mid > 0:
+            # At least two frames, so tests exercise multi-frame DATA
+            # reception, and no frame larger than the peer accepts.
+            # The body has to fit into the client's receive window: the
+            # server does not wait for WINDOW_UPDATE frames.
+            frame_size = min(max(len(out_body) // 2, 1), h2_conn.max_outbound_frame_size)
+            for offset in range(0, len(out_body), frame_size):
+                is_last = offset + frame_size >= len(out_body)
                 h2_conn.send_data(
                     stream_id=event.stream_id,
-                    data=out_body[:mid],
-                    end_stream=not trailers and mid == len(out_body),
-                )
-                h2_conn.send_data(
-                    stream_id=event.stream_id,
-                    data=out_body[mid:],
-                    end_stream=not trailers,
-                )
-            else:
-                # mid == 0 -> send all in one frame.
-                h2_conn.send_data(
-                    stream_id=event.stream_id,
-                    data=out_body,
-                    end_stream=not trailers,
+                    data=out_body[offset : offset + frame_size],
+                    end_stream=is_last and not trailers,
                 )
         elif not trailers:
             h2_conn.end_stream(event.stream_id)

@@ -10,9 +10,10 @@ pool and the response wrappers used by
 
 Public API:
 
-* :class:`HTTP2Error`, :class:`HTTP2WireError`,
-  :class:`HTTP2ConnectionPoolError` -- failure types, all
-  ``ConnectionError`` subclasses. Available without ngh2.
+* :class:`HTTP2Error`, :class:`HTTP2TimeoutError`,
+  :class:`HTTP2WireError`, :class:`HTTP2ConnectionPoolError` --
+  failure types, all ``ConnectionError`` subclasses. Available without
+  ngh2.
 * :class:`HTTP2ConnectionPool` -- multiplexed session manager.
 * :class:`HTTP2Session`, :class:`HTTP2ResponseHandle`,
   :class:`HTTP2Wire` -- socket pump plus per-stream handles.
@@ -30,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 from geventhttpclient.http2.errors import (
     HTTP2ConnectionPoolError,
     HTTP2Error,
+    HTTP2TimeoutError,
     HTTP2WireError,
 )
 
@@ -79,6 +81,7 @@ __all__ = [
     "HTTP2ResponseHandle",
     "HTTP2Session",
     "HTTP2SocketResponseBridge",
+    "HTTP2TimeoutError",
     "HTTP2Wire",
     "HTTP2WireError",
     "is_available",

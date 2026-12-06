@@ -1,7 +1,7 @@
 """Real-world HTTP/2 tests against public h2 servers.
 
-Marked ``network``: deselected by default, needs internet access.
-Run explicitly with::
+Marked ``network``: needs internet access. Leave them out with
+``-m "not network"``, or run only them with::
 
     python -m pytest tests/http2/test_network.py -m network -v
 

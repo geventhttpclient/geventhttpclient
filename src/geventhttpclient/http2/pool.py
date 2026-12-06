@@ -10,10 +10,12 @@ socket:
 The :class:`HTTP2ConnectionPool` owns one HTTP/2 session per
 ``(host, port, scheme)`` triple and replaces it once it stops accepting
 requests (fatal error, or GOAWAY from the peer). It does not spawn
-greenlets: the caller drives the session with ``drive_once()`` until
-its response handle closes.
+greenlets: the callers drive the session with
+:meth:`HTTP2Session.wait_for_response` until their response handle
+closes.
 """
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -23,8 +25,17 @@ import gevent.socket
 import gevent.ssl
 
 from geventhttpclient.connectionpool import SSLConnectionPool, init_ssl_context
-from geventhttpclient.http2.errors import HTTP2ConnectionPoolError
+from geventhttpclient.http2.errors import HTTP2ConnectionPoolError, HTTP2NotNegotiatedError
 from geventhttpclient.http2.session import HTTP2Session
+
+#: Protocols offered via ALPN: the server picks, and the client falls
+#: back to its HTTP/1.1 pool if the answer is not ``h2``.
+ALPN_PROTOCOLS = ["h2", "http/1.1"]
+
+#: How long a host that did not select ``h2`` is taken at its word,
+#: in seconds. Until then requests go straight to HTTP/1.1 instead of
+#: paying for a TLS handshake that is thrown away each time.
+HTTP1_ONLY_TTL = 300.0
 
 
 @dataclass(frozen=True)
@@ -47,11 +58,12 @@ class HTTP2ConnectionPool:
     sends a GOAWAY on every live session and closes the underlying
     sockets.
 
-    TLS is set up like in :class:`SSLConnectionPool`: the server
-    certificate is verified against the same CA bundle unless
-    ``insecure`` is set, and ``ssl_options`` (``ca_certs``,
-    ``certfile``/``keyfile``, ``ciphers``, ``server_hostname``, ...) and
-    ``ssl_context_factory`` have the same meaning.
+    Sockets are opened by :class:`SSLConnectionPool`, so address
+    resolution, timeouts and TLS behave exactly like on the HTTP/1.1
+    path: the server certificate is verified against the same CA bundle
+    unless ``insecure`` is set, and ``ssl_options`` (``ca_certs``,
+    ``certfile``/``keyfile``, ``ciphers``, ``server_hostname``, ...),
+    ``ssl_context_factory`` and ``disable_ipv6`` have the same meaning.
     """
 
     def __init__(
@@ -62,17 +74,21 @@ class HTTP2ConnectionPool:
         insecure: bool = False,
         ssl_options: dict[str, Any] | None = None,
         ssl_context_factory: Callable[..., gevent.ssl.SSLContext] | None = None,
+        disable_ipv6: bool = False,
     ) -> None:
         self._sessions: dict[_PoolKey, HTTP2Session] = {}
-        # ``gevent.lock.Lock`` cooperates with the gevent hub; a plain
-        # ``threading.Lock`` would deadlock if the section between
-        # ``acquire`` and ``release`` yields (e.g. during DNS or TLS).
-        # ``gevent.lock`` keeps the API identical so the call sites
-        # do not change.
+        # Replaced sessions that still have streams in flight.
+        self._retired: list[HTTP2Session] = []
+        # Hosts that answered ALPN with HTTP/1.1, with the time
+        # (``time.monotonic()``) until which that is remembered.
+        self._http1_only: dict[_PoolKey, float] = {}
+        # A gevent lock: the section it guards yields during DNS, the
+        # TCP connect and the TLS handshake.
         self._lock = gevent.lock.RLock()
         self.connection_timeout = connection_timeout
         self.network_timeout = network_timeout
         self.insecure = insecure
+        self.disable_ipv6 = disable_ipv6
         self.ssl_options = dict(ssl_options or {})
         self.ssl_context = init_ssl_context(
             ssl_context_factory or gevent.ssl.create_default_context,
@@ -80,9 +96,7 @@ class HTTP2ConnectionPool:
             check_hostname=not insecure,
             ssl_options=self.ssl_options,
         )
-        # Offer both protocols: the server picks, and the client falls
-        # back to its HTTP/1.1 pool if the answer is not ``h2``.
-        self.ssl_context.set_alpn_protocols(["h2", "http/1.1"])
+        self.ssl_context.set_alpn_protocols(ALPN_PROTOCOLS)
         self._closed = False
 
     def get_session(self, host: str, port: int, *, scheme: str = "https") -> HTTP2Session:
@@ -94,23 +108,36 @@ class HTTP2ConnectionPool:
         are flushed. Subsequent calls reuse the same session until it
         stops accepting requests; it is then replaced, while its
         streams in flight still complete.
+
+        Raises :exc:`HTTP2NotNegotiatedError` if the server speaks
+        HTTP/1.1 only.
         """
         if self._closed:
             raise HTTP2ConnectionPoolError("pool closed")
 
         key = _PoolKey(scheme=scheme, host=host, port=port)
         session = self._sessions.get(key)
-        if session is not None and session.is_usable:
+        if session is not None and self._is_reusable(session):
             return session
+        if self._http1_only.get(key, 0.0) > time.monotonic():
+            raise HTTP2NotNegotiatedError(f"server at {host}:{port} did not negotiate h2")
 
         with self._lock:
+            if self._closed:
+                # Closed while this greenlet waited for the lock.
+                raise HTTP2ConnectionPoolError("pool closed")
             session = self._sessions.get(key)
             if session is not None:
                 if session.is_usable:
                     return session
                 del self._sessions[key]
-                session.retire()
-            sock = self._open_socket(host, port)
+                self._retire(session)
+            try:
+                sock = self._open_socket(host, port)
+            except HTTP2NotNegotiatedError:
+                self._http1_only[key] = time.monotonic() + HTTP1_ONLY_TTL
+                raise
+            self._http1_only.pop(key, None)
             session = HTTP2Session(sock)
             try:
                 # Flush preface + initial SETTINGS.
@@ -127,31 +154,12 @@ class HTTP2ConnectionPool:
         Kept on the API for parity with :class:`ConnectionPool`.
         """
 
-    def drop_session(self, session: HTTP2Session) -> None:
-        """Remove exactly ``session`` from the pool and close its socket.
-
-        Used by ``HTTPClient.request_h2`` when a session turns out to
-        be unusable (ALPN resolved to ``http/1.1`` after the preface
-        was already written). Removes by identity, so other pooled
-        hosts are left alone.
-        """
-        with self._lock:
-            key = next(
-                (k for k, s in self._sessions.items() if s is session),
-                None,
-            )
-            if key is None:
-                return
-            del self._sessions[key]
-        # ``close_sock`` swallows its own errors; the pool's job here
-        # is to detach the session and best-effort close the socket.
-        session.close_sock()
-
     def close(self) -> None:
         """Close every session. The pool refuses further requests after."""
         with self._lock:
-            sessions = list(self._sessions.values())
+            sessions = [*self._sessions.values(), *self._retired]
             self._sessions.clear()
+            self._retired.clear()
             self._closed = True
         for session in sessions:
             session.close()
@@ -160,7 +168,7 @@ class HTTP2ConnectionPool:
         """How many h2 sessions this pool is currently keeping.
 
         Exposed for diagnostics and tests; not used for backpressure
-        (the per-session MAX_CONCURRENT_STREAMS gate handles that).
+        (the peer's MAX_CONCURRENT_STREAMS handles that).
         """
         return len(self._sessions)
 
@@ -168,32 +176,53 @@ class HTTP2ConnectionPool:
     # Internals
     # ------------------------------------------------------------------
 
+    def _is_reusable(self, session: HTTP2Session) -> bool:
+        """Whether *session* takes another request.
+
+        A session without streams has nobody reading from its socket,
+        so what the peer sent in the meantime (a GOAWAY, or the end of
+        the connection after an idle timeout) is looked at first.
+        """
+        if session.active_streams == 0:
+            session.poll()
+        return session.is_usable
+
+    def _retire(self, session: HTTP2Session) -> None:
+        """Take *session* out of service; its streams may still finish."""
+        session.retire()
+        self._retired = [s for s in self._retired if s.active_streams]
+        if session.active_streams:
+            self._retired.append(session)
+
     def _open_socket(self, host: str, port: int) -> gevent.socket.socket:
-        """Open a TCP socket (and wrap in TLS+ALPN ``h2`` if needed).
+        """Open a TLS socket to the endpoint and insist on ALPN ``h2``.
 
         HTTP/2 over plaintext (h2c) is not supported in this pool — the
         web has converged on ``https://`` for h2.
         """
-        sock = gevent.socket.create_connection(
-            (host, port),
-            timeout=self.connection_timeout,
+        connector = SSLConnectionPool(
+            host,
+            port,
+            host,
+            port,
+            insecure=self.insecure,
+            # The context exists already; the connector must not build
+            # (or ask the user's factory for) a second one.
+            ssl_context_factory=lambda cafile=None: self.ssl_context,
+            ssl_options=self.ssl_options,
+            alpn_protocols=ALPN_PROTOCOLS,
+            disable_ipv6=self.disable_ipv6,
+            connection_timeout=self.connection_timeout,
+            network_timeout=self.network_timeout,
         )
-        sock.settimeout(self.network_timeout)
-        server_hostname = self.ssl_options.get("server_hostname", host)
-        try:
-            sock = self.ssl_context.wrap_socket(sock, server_hostname=server_hostname)
-        except BaseException:
-            # A failed handshake (e.g. an untrusted certificate) must
-            # not leak the TCP connection.
+        sock = connector._create_socket()
+        selected = sock.selected_alpn_protocol()
+        if selected != "h2":
             sock.close()
-            raise
-        if sock.selected_alpn_protocol() != "h2":
-            sock.close()
-            raise HTTP2ConnectionPoolError(
-                f"server at {host}:{port} did not negotiate h2 "
-                f"(got {sock.selected_alpn_protocol()!r})",
+            raise HTTP2NotNegotiatedError(
+                f"server at {host}:{port} did not negotiate h2 (got {selected!r})",
             )
         return sock
 
 
-__all__ = ["HTTP2ConnectionPool", "HTTP2ConnectionPoolError"]
+__all__ = ["HTTP2ConnectionPool", "HTTP2ConnectionPoolError", "HTTP2NotNegotiatedError"]

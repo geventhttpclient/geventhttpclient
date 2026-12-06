@@ -32,15 +32,11 @@ if TYPE_CHECKING:
 
 
 class HTTP2Response:
-    """Read-only HTTP/2 response, sans-IO (caller has driven it closed).
+    """Read-only view of an HTTP/2 response that was received already.
 
-    Use :meth:`read` for blocking reads or :meth:`iter_content` /
-    :meth:`iter_lines` for streaming.
-
-    The HTTP/2 spec has no chunked transfer encoding: DATA frames
-    arrive as discrete units which we already concat into the
-    handle's body buffer. ``read(N)`` slices that buffer and removes
-    the consumed prefix.
+    No I/O happens here: ``HTTPClient.request_h2`` returns once the
+    stream is closed, so :meth:`read`, :meth:`iter_content` and
+    :meth:`iter_lines` work on the buffered body and never block.
     """
 
     def __init__(self, handle: "HTTP2ResponseHandle") -> None:
@@ -161,7 +157,7 @@ class HTTP2Response:
         everything from the cursor to the end.
         """
         body = self._body_cached()
-        if n is None:
+        if n is None or n < 0:
             chunk = bytes(body[self._cursor :])
             self._cursor = len(body)
             return chunk
@@ -223,28 +219,11 @@ class HTTP2Response:
         """
         del chunk_size  # body is fully buffered, no chunking needed
         body = self._body_cached()
-        cursor = self._cursor
-        total = len(body)
-        while cursor < total:
-            # Universal-newline split: \r\n first (canonical), then \n or \r.
-            crlf = body.find(b"\r\n", cursor)
-            if crlf >= 0:
-                yield bytes(body[cursor:crlf])
-                cursor = crlf + 2
-                continue
-            lf = body.find(b"\n", cursor)
-            cr = body.find(b"\r", cursor)
-            if cr >= 0 and (lf < 0 or cr < lf):
-                yield bytes(body[cursor:cr])
-                cursor = cr + 1
-            elif lf >= 0:
-                yield bytes(body[cursor:lf])
-                cursor = lf + 1
-            else:
-                # Unterminated last line: yield the remainder.
-                yield bytes(body[cursor:total])
-                cursor = total
-        self._cursor = cursor
+        # ``bytes.splitlines`` splits on ``\n``, ``\r`` and ``\r\n``
+        # only, which is the universal-newline rule.
+        lines = bytes(body[self._cursor :]).splitlines()
+        self._cursor = len(body)
+        yield from lines
 
     def json(self) -> Any:
         """Decode the body as JSON (raises :exc:`json.JSONDecodeError`)."""
@@ -273,13 +252,17 @@ class HTTP2ResponseError(RuntimeError):
 class HTTP2SocketResponseBridge:
     """Minimal ``HTTPSocketResponse`` duck-typed surface for an :class:`HTTP2Response`.
 
-    Lets :class:`CompatResponse` wrap the h2 response
-    unchanged: it exposes ``read``, ``readline``, ``release``,
-    ``length``, ``_headers_index`` and ``get_code`` -- the small set
-    ``useragent.CompatResponse`` actually touches.
+    Lets :class:`CompatResponse` and the requests- and httpx-like
+    responses built on it wrap the h2 response unchanged: it exposes
+    what they use from an HTTP/1.1 response (``read``, ``readline``,
+    ``release``, ``length``, ``_headers_index``, ``get_code``,
+    ``version``, ``status_message``, ...).
 
     The underlying h2 stream auto-closes; ``release`` is a no-op.
     """
+
+    #: HTTP/2 has no reason phrase (RFC 9113 §8.3.2).
+    status_message = ""
 
     def __init__(self, response: HTTP2Response, sent_request: str = "") -> None:
         self._response = response
@@ -288,11 +271,17 @@ class HTTP2SocketResponseBridge:
         # that. We reuse the one the response already built -- a
         # second copy would just drift if more headers arrived.
         self._headers_index = response._headers_index
-        # ``_conversation_str`` reads ``resp._sent_request`` to print
-        # the wire request; the h2 path never sees the raw head (the
-        # framing is internal to ngh2), so the caller passes a
-        # synthesised request line.
+        # The h2 path never sees the raw request head (the framing is
+        # internal to ngh2), so the caller passes a synthesised request
+        # line for debug output.
         self._sent_request = sent_request
+
+    def get_http_version(self) -> str:
+        return "HTTP/2"
+
+    @property
+    def version(self) -> str:
+        return self.get_http_version()
 
     @property
     def length(self) -> int | None:

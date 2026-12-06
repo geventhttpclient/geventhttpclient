@@ -80,6 +80,9 @@ class FakeSocketEnd:
             self._closed = True
             self._close_other()
 
+    def gettimeout(self) -> float | None:
+        return None
+
     def settimeout(self, timeout: float | None) -> None:
         # Not used in tests; HTTP2Wire uses gevent.socket.timeout, but
         # the FakeSocket.recv raises OSError(EAGAIN) instead.

@@ -12,58 +12,35 @@ import pytest
 
 from geventhttpclient.http2.pool import HTTP2ConnectionPool, HTTP2ConnectionPoolError
 
+from .test_session import FakeSocket
+
 
 def test_pool_key_reuses_session() -> None:
     """Two get_session calls for the same key must return the same object
     without opening a new socket. We monkey-patch ``_open_socket`` to
     count invocations."""
     pool = HTTP2ConnectionPool(insecure=True)
-
-    opened = {"count": 0}
+    opened: list[tuple[str, int]] = []
 
     def fake_open(host, port):
-        opened["count"] += 1
-
-        # Return a stub that satisfies the small surface HTTP2Session uses.
-        class _S:
-            def settimeout(self, _timeout):
-                pass
-
-            def sendall(self, _data):
-                pass
-
-            def close(self):
-                pass
-
-        return _S()
+        opened.append((host, port))
+        return FakeSocket().side_a()
 
     pool._open_socket = fake_open  # type: ignore[assignment]
 
     s1 = pool.get_session("example.com", 443)
     s2 = pool.get_session("example.com", 443)
     assert s1 is s2
-    assert opened["count"] == 1
+    assert len(opened) == 1
 
 
 def test_pool_keys_are_per_endpoint() -> None:
     pool = HTTP2ConnectionPool(insecure=True)
-
     opened: list[tuple[str, int]] = []
 
     def fake_open(host, port):
         opened.append((host, port))
-
-        class _S:
-            def settimeout(self, _):
-                pass
-
-            def sendall(self, _):
-                pass
-
-            def close(self):
-                pass
-
-        return _S()
+        return FakeSocket().side_a()
 
     pool._open_socket = fake_open  # type: ignore[assignment]
 
@@ -81,31 +58,15 @@ def test_release_is_noop() -> None:
 
 def test_close_after_use() -> None:
     pool = HTTP2ConnectionPool(insecure=True)
-
-    closed_socks: list[bool] = []
-
-    class _FakeSock:
-        def __init__(self):
-            self.closed = False
-
-        def settimeout(self, _):
-            pass
-
-        def sendall(self, _):
-            pass
-
-        def close(self):
-            self.closed = True
-            closed_socks.append(True)
-
-    pool._open_socket = lambda h, p: _FakeSock()  # type: ignore[assignment]
+    sock = FakeSocket().side_a()
+    pool._open_socket = lambda h, p: sock  # type: ignore[assignment]
     pool.get_session("example.com", 443)
     assert pool.active_sessions() == 1
 
     pool.close()
     assert pool.active_sessions() == 0
     # Underlying socket closed.
-    assert closed_socks
+    assert sock._closed
 
 
 def test_get_session_after_close_raises() -> None:
