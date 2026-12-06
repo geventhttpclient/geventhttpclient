@@ -18,9 +18,9 @@ from geventhttpclient import HTTPClient, httplib
 from geventhttpclient.connectionpool import SSLConnectionPool
 from tests.common import LISTENER
 
-BASEDIR = os.path.dirname(__file__)
-KEY = os.path.join(BASEDIR, "server.key")
-CERT = os.path.join(BASEDIR, "server.crt")
+CERTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "certs")
+KEY = os.path.join(CERTS_DIR, "server.key")
+CERT = os.path.join(CERTS_DIR, "server.crt")
 
 
 @contextmanager
@@ -301,7 +301,7 @@ def test_client_ssl():
 
 @pytest.mark.network
 def test_fail_invalid_ca_certificate():
-    certs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "oncert.pem")
+    certs = os.path.join(CERTS_DIR, "oncert.pem")
     client = HTTPClient("github.com", ssl_options={"ca_certs": certs})
     assert client.port == 443
     with pytest.raises(gevent.ssl.SSLError) as e_info:
@@ -359,7 +359,7 @@ def test_cert_file_and_key_file_hand_a_client_certificate_to_the_context():
         httplib.HTTPSConnection("example.com", cert_file=CERT, key_file=CERT)
     with pytest.raises(FileNotFoundError):
         httplib.HTTPSConnection(
-            "example.com", cert_file=CERT, key_file=os.path.join(BASEDIR, "missing.key")
+            "example.com", cert_file=CERT, key_file=os.path.join(CERTS_DIR, "missing.key")
         )
     # a key without a certificate: the same TypeError from the same OpenSSL call
     with pytest.raises(TypeError, match="certfile should be a valid filesystem path"):

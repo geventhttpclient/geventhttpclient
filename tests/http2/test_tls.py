@@ -2,7 +2,7 @@
 
 Most HTTP/2 tests pass ``insecure=True`` because TLS is not their
 subject. These do not: the test servers present the self-signed
-``tests/localhost.crt``, issued for ``localhost`` and ``127.0.0.1``, and
+``tests/certs/localhost.crt``, issued for ``localhost`` and ``127.0.0.1``, and
 the client has to be told to trust it, exactly like on the HTTP/1.1
 path (``ssl_options`` / ``ssl_context_factory``).
 """
