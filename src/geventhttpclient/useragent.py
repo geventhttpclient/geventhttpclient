@@ -761,7 +761,7 @@ class UserAgent:
         # TLS. The h2 path performs its own ALPN-aware fallback to
         # HTTP/1.1 when the peer did not negotiate ``h2``; no
         # per-request ``version`` knob is exposed here.
-        if client.http2 and client.ssl:
+        if client.has_http2_transport:
             return self._urlopen_h2(request, client)
         resp = client.request(
             request.method,

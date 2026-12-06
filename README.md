@@ -175,6 +175,9 @@ the server picks `h2`, and falls back to HTTP/1.1 transparently when it does not
 h2 path raise `HTTP2Error`, a `ConnectionError` subclass, so `except ConnectionError` keeps
 catching both protocols. Without ngh2, `http2=True` raises an `ImportError`.
 
+Certificates are verified as for HTTP/1.1, and `insecure`, `ssl_options` and `ssl_context_factory`
+apply to both protocols. Plain `http://` URLs and requests through a proxy stay on HTTP/1.1.
+
 ngh2 ships wheels for Linux (x86_64, aarch64), macOS and 64-bit Windows. On other platforms, such
 as Linux ppc64le or 32-bit Windows, pip builds it from source, which needs a C compiler and CMake.
 

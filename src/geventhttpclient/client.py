@@ -305,17 +305,26 @@ class HTTPClient:
         # the optional ngh2 backend. A missing backend is reported here
         # rather than on the first request, also for plaintext targets.
         # The pool itself is only created for TLS: h2 over plaintext
-        # (h2c) is not supported.
+        # (h2c) is not supported. Neither is h2 through a proxy; such a
+        # client stays on HTTP/1.1 rather than bypassing the proxy.
         self.http2 = http2
         self._h2_pool: HTTP2ConnectionPool | None = None
         if http2:
             pool_class = load_http2_pool_class()
-            if self.ssl:
+            if self.ssl and not self.use_proxy:
                 self._h2_pool = pool_class(
                     connection_timeout=connection_timeout,
                     network_timeout=network_timeout,
                     insecure=insecure,
+                    ssl_options=ssl_options,
+                    ssl_context_factory=ssl_context_factory,
                 )
+
+    @property
+    def has_http2_transport(self) -> bool:
+        """Whether requests can go over HTTP/2: ``http2=True`` was set,
+        the target uses TLS and no proxy is involved."""
+        return self._h2_pool is not None
 
     def close(self) -> None:
         if self._h2_pool is not None:
@@ -753,7 +762,7 @@ class HTTPClient:
         """
         if self._h2_pool is None:
             raise HTTP2Error(
-                "http2=True must be set on the HTTPClient and the URL must use https://",
+                "HTTP/2 needs http2=True on the HTTPClient, an https:// URL and no proxy",
             )
         path = request_uri
         if not path.startswith("/") and not path.startswith("http"):
