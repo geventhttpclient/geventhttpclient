@@ -11,10 +11,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {variant: baseline0, python: '3.14', select: "not test_nothing"}
-          - {variant: baseline1, python: '3.14', select: "not test_nothing"}
-          - {variant: baseline2, python: '3.14', select: "not test_nothing"}
-          - {variant: baseline3, python: '3.14', select: "not test_nothing"}
+          - {variant: pollonlyfakes, python: '3.14', select: "not test_nothing"}
+          - {variant: pollonlyreal, python: '3.14', select: "not test_nothing"}
+          - {variant: p1, python: '3.14', select: "not test_nothing"}
+          - {variant: p3, python: '3.14', select: "not test_nothing"}
+          - {variant: p4, python: '3.14', select: "not test_nothing"}
+          - {variant: baseline, python: '3.14', select: "not test_nothing"}
     steps:
       - uses: actions/checkout@v6
         with:

@@ -642,6 +642,26 @@ class HTTP2Session(HTTP2Wire):
         """
         if self.is_broken or self._sock_closed or "nopoll" in _DEBUG:
             return
+        is_real = isinstance(self._sock, gevent.socket.socket)
+        if "pollonlyfakes" in _DEBUG and is_real:
+            return
+        if "pollonlyreal" in _DEBUG and not is_real:
+            return
+        if "p1" in _DEBUG:
+            socket_timeout = self._sock.gettimeout()
+            self._sock.settimeout(0)
+            self._sock.settimeout(socket_timeout)
+            return
+        if "p3" in _DEBUG and is_real:
+            import select
+
+            if not self._sock.pending() and not select.select([self._sock], [], [], 0.0)[0]:
+                return
+        if "p4" in _DEBUG:
+            if self._recv_lock.acquire(blocking=False):
+                self._recv_lock.release()
+                self._wake_waiting_readers()
+            return
         if not self._recv_lock.acquire(blocking=False):
             return  # a greenlet is reading, the session is up to date
         try:
