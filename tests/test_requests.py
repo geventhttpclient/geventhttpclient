@@ -565,6 +565,41 @@ def test_none_header_in_the_session_headers_is_not_sent():
     assert "x-tenant" not in headers
 
 
+def _json_echo_app(environ, start_response):
+    length = int(environ.get("CONTENT_LENGTH") or 0)
+    body = environ["wsgi.input"].read(length) if length else b""
+    payload = json.dumps(
+        {
+            "content_type": environ.get("CONTENT_TYPE"),
+            "body": body.decode("utf-8"),
+        }
+    ).encode("utf-8")
+    start_response(
+        "200 OK",
+        [("Content-Type", "application/json"), ("Content-Length", str(len(payload)))],
+    )
+    return [payload]
+
+
+def test_falsy_json_bodies_are_sent():
+    """``json={}``, ``json=[]`` and other falsy JSON values must still be encoded.
+
+    ``json=None`` means no JSON body, matching ``requests``.
+    """
+    cases = [{}, [], 0, False, ""]
+    with _wsgiserver(_json_echo_app), _Session() as session:
+        for value in cases:
+            echoed = session.post(f"{_BASE}/", json=value).json()
+            assert echoed["content_type"] == "application/json"
+            assert json.loads(echoed["body"]) == value
+        none_echoed = session.post(f"{_BASE}/", json=None).json()
+        assert none_echoed["content_type"] is None
+        assert none_echoed["body"] == ""
+        nonempty = session.post(f"{_BASE}/", json={"a": 1}).json()
+        assert nonempty["content_type"] == "application/json"
+        assert json.loads(nonempty["body"]) == {"a": 1}
+
+
 def test_headers_without_none_are_sent_unchanged():
     with _header_echo_server() as received, _Session(headers={"X-Default": "keep"}) as session:
         session.get(f"{_BASE}/", headers={"X-Other": "value"})

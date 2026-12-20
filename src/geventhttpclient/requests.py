@@ -476,7 +476,7 @@ class Session(useragent.UserAgent):
             headers = dict(headers) if headers else {}
             headers.setdefault("Authorization", request_auth)
 
-        if json:
+        if json is not None:
             if data:
                 raise ValueError("Can send either data or json, not both at once")
             data = jsonlib.dumps(json)
