@@ -3,6 +3,15 @@
 API changes, deprecations and notable fixes. CI and packaging noise is
 left out unless it affects users of the package.
 
+## 2.6.3 (2026-12-20)
+
+### Fixed
+
+- Falsy JSON values are sent as JSON bodies by `requests.Session.request`:
+  `json={}`, `json=[]`, `json=0`, `json=False` and `json=""` are now encoded
+  instead of being treated as "no JSON body". `json=None` still means no
+  JSON body, matching `requests`.
+
 ## 2.6.2 (2026-11-17)
 
 ### Changed
