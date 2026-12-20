@@ -581,23 +581,31 @@ def _json_echo_app(environ, start_response):
     return [payload]
 
 
-def test_falsy_json_bodies_are_sent():
+@pytest.mark.parametrize(
+    ("json_value", "expected_content_type"),
+    [
+        ({}, "application/json"),
+        ([], "application/json"),
+        (0, "application/json"),
+        (False, "application/json"),
+        ("", "application/json"),
+        ({"a": 1}, "application/json"),
+        (None, None),
+    ],
+    ids=["empty-dict", "empty-list", "zero", "false", "empty-str", "nonempty-dict", "none"],
+)
+def test_json_bodies_are_sent(json_value, expected_content_type):
     """``json={}``, ``json=[]`` and other falsy JSON values must still be encoded.
 
     ``json=None`` means no JSON body, matching ``requests``.
     """
-    cases = [{}, [], 0, False, ""]
     with _wsgiserver(_json_echo_app), _Session() as session:
-        for value in cases:
-            echoed = session.post(f"{_BASE}/", json=value).json()
-            assert echoed["content_type"] == "application/json"
-            assert json.loads(echoed["body"]) == value
-        none_echoed = session.post(f"{_BASE}/", json=None).json()
-        assert none_echoed["content_type"] is None
-        assert none_echoed["body"] == ""
-        nonempty = session.post(f"{_BASE}/", json={"a": 1}).json()
-        assert nonempty["content_type"] == "application/json"
-        assert json.loads(nonempty["body"]) == {"a": 1}
+        echoed = session.post(f"{_BASE}/", json=json_value).json()
+        assert echoed["content_type"] == expected_content_type
+        if expected_content_type is None:
+            assert echoed["body"] == ""
+        else:
+            assert json.loads(echoed["body"]) == json_value
 
 
 def test_headers_without_none_are_sent_unchanged():
