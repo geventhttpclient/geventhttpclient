@@ -22,21 +22,21 @@ jobs:
           - {label: windows-x86, os: windows-latest}
           - {label: windows-arm64, os: windows-11-arm}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           submodules: recursive
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         # Host interpreter only: cibuildwheel downloads its own CPython
         # 3.11-3.15 builds for the wheels. setup-python lags brand-new
         # CPython releases, so this stays on the newest available image.
         with:
           python-version: '3.14'
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         if: ${{ matrix.qemu }}
         name: Set up QEMU
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@v10.4.2
       - run: |
           args=(--output-dir wheelhouse)
           if [ -n "${{ matrix.archs }}" ]; then
@@ -45,10 +45,10 @@ jobs:
           if [ -n "${{ matrix.skip }}" ]; then
             export CIBW_SKIP="${{ matrix.skip }}"
           fi
-          uvx cibuildwheel==4.2.1 "${args[@]}"
+          uvx cibuildwheel==4.4.0 "${args[@]}"
         shell: bash
         name: Run build wheel
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-wheels-${{ matrix.label }}
           path: ./wheelhouse/*.whl
@@ -58,19 +58,19 @@ jobs:
     name: Build source distribution
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           submodules: recursive
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@v10.4.2
       - run: uv build --sdist
         name: Build source tarball
       - name: Refuse to publish unless the sdist version matches the ref name
         run: |
           test "$(ls dist/*.tar.gz | wc -l)" = 1
           test "geventhttpclient-${GITHUB_REF_NAME}.tar.gz" = "$(basename dist/*.tar.gz)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-source
           path: dist/*.tar.gz
@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-wheels, build-sdist]
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dist
@@ -98,7 +98,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: test-publish
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dist
