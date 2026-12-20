@@ -127,8 +127,8 @@ def _iter_chunked(body: Any, block_size: int) -> Iterator[bytes]:
     if isinstance(body, (bytes, bytearray, memoryview)):
         data = memoryview(body)
         for offset in range(0, len(data), block_size):
-            block: memoryview = data[offset : offset + block_size]
-            yield b"%x\r\n" % len(block) + bytes(block) + b"\r\n"
+            chunk = data[offset : offset + block_size]
+            yield b"%x\r\n" % len(chunk) + bytes(chunk) + b"\r\n"
     elif hasattr(body, "read"):
         while True:
             block = body.read(block_size)
@@ -353,17 +353,16 @@ class HTTPClient:
         if chunked and HEADER_CONTENT_LENGTH in header_fields:
             # Content-Length must not be sent alongside Transfer-Encoding: chunked
             del header_fields[HEADER_CONTENT_LENGTH]
+        method_carries_body = method.upper() in _BODY_CARRYING_METHODS
         if body and not chunked and HEADER_CONTENT_LENGTH not in header_fields:
             body_length = _get_body_length(body)
             if body_length:
                 header_fields[HEADER_CONTENT_LENGTH] = str(body_length)
-        elif not chunked and HEADER_CONTENT_LENGTH not in header_fields:
+        elif not chunked and method_carries_body and HEADER_CONTENT_LENGTH not in header_fields:
             # RFC 9112 section 6.3: methods that define a meaning for
             # enclosed content SHOULD carry Content-Length. An empty or
             # absent body is a zero, like curl and http.client send it.
-            if method.upper() in _BODY_CARRYING_METHODS:
-                header_fields[HEADER_CONTENT_LENGTH] = "0"
-
+            header_fields[HEADER_CONTENT_LENGTH] = "0"
         request_url = request_uri
         if self.use_proxy and not self.ssl:
             # A plain HTTP proxy is the recipient of the request and requires
