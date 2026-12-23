@@ -585,9 +585,10 @@ class UserAgent:
         return it to continue retries and save the error, when retries
         exceed the limit.
         Temporary errors should be swallowed here for automatic retries.
+        A gevent.Timeout is the deadline of the caller and is raised.
         """
         if (
-            isinstance(e, (socket.timeout, gevent.Timeout))
+            isinstance(e, socket.timeout)
             or isinstance(e, socket.error)
             and e.errno
             in {

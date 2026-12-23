@@ -32,6 +32,7 @@ from tests.common import (
     TEST_PORT,
     check_upload,
     parse_request_headers,
+    read_headers,
     recording_app,
     server,
     wsgiserver,
@@ -251,6 +252,36 @@ def test_one_shot_payload_is_retried_after_a_connect_timeout(monkeypatch):
         response = UserAgent().urlopen(LISTENER_URL, method="PUT", payload=iter([b"abc"]))
         assert response.status_code == 200
     assert len(attempts) == 2
+
+
+@pytest.mark.parametrize(
+    ("sent", "fetch"),
+    [
+        (b"", lambda agent, path: agent.urlopen(LISTENER_URL)),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+            lambda agent, path: agent.download(LISTENER_URL, path),
+        ),
+    ],
+    ids=["urlopen-waiting-for-the-head", "download-reading-the-body"],
+)
+def test_callers_timeout_is_raised_and_not_retried(tmp_path, sent, fetch):
+    connections = []
+    release = gevent.event.Event()
+
+    def handler(sock, addr):
+        connections.append(addr)
+        read_headers(sock)
+        sock.sendall(sent)
+        release.wait(5)
+
+    deadline = gevent.Timeout(0.1)
+    with server(handler):
+        with pytest.raises(gevent.Timeout) as raised, deadline:
+            fetch(UserAgent(max_retries=1), tmp_path / "download.bin")
+        release.set()
+    assert raised.value is deadline
+    assert len(connections) == 1
 
 
 def _redirect_307_app(bodies):
