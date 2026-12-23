@@ -359,3 +359,19 @@ def test_unknown_part_raises_attribute_error():
     assert url.geturl() == url_full
     with pytest.raises(AttributeError):
         _ = url.nonexistent_part
+
+
+@pytest.mark.parametrize("params", [{}, [], "", b"", {"unset": None}])
+def test_empty_params_leave_the_query_alone(params):
+    assert str(URL("http://gevent.org/?a=1", params=params)) == "http://gevent.org/?a=1"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://gevent.org/", "http://gevent.org/?b=2"),
+        ("http://gevent.org/?a=1", "http://gevent.org/?a=1&b=2"),
+    ],
+)
+def test_bytes_params(url, expected):
+    assert str(URL(url, params=b"b=2")) == expected

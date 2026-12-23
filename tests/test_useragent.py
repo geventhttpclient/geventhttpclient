@@ -12,6 +12,7 @@ import pytest
 
 from geventhttpclient.header import Headers
 from geventhttpclient.response import HTTPParseError
+from geventhttpclient.url import URL
 from geventhttpclient.useragent import (
     BadStatusCode,
     CompatRequest,
@@ -557,11 +558,21 @@ def test_redirect_308():
         assert b"redirected_308" == resp.content
 
 
-def test_params():
+@pytest.mark.parametrize(
+    ("url", "params", "expected"),
+    [
+        (LISTENER_URL + "?param1=b", {"param2": "hello"}, b"param1=b&param2=hello"),
+        (URL(LISTENER_URL + "?param1=b"), {"param2": "hello"}, b"param1=b&param2=hello"),
+        (LISTENER_URL + "?param1=b", b"param2=hello", b"param1=b&param2=hello"),
+        (LISTENER_URL + "?param1=b", {}, b"param1=b"),
+    ],
+    ids=["str", "URL", "bytes-params", "empty-params"],
+)
+def test_params(url, params, expected):
     with wsgiserver(check_querystring()):
-        resp = UserAgent().urlopen(LISTENER_URL + "?param1=b", params={"param2": "hello"})
+        resp = UserAgent().urlopen(url, params=params)
         assert resp.status_code == 200
-        assert resp.content == b"param1=b&param2=hello"
+        assert resp.content == expected
 
 
 def test_params_quoted():
@@ -569,6 +580,13 @@ def test_params_quoted():
         resp = UserAgent().urlopen(LISTENER_URL + "?a/b", params={"path": "/"})
         assert resp.status_code == 200
         assert resp.content == b"a/b&path=%2F"
+
+
+@pytest.mark.parametrize("url", ["http://gevent.org/?a=1", URL("http://gevent.org/?a=1")])
+def test_params_are_part_of_the_request_url(url):
+    request = CompatRequest(url, params={"b": 2})
+    assert request.url == request.full_url == "http://gevent.org/?a=1&b=2"
+    assert request.url_split.request_uri == request.selector == "/?a=1&b=2"
 
 
 def test_server_error_with_bytes():
