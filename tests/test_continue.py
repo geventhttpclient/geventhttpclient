@@ -1,5 +1,9 @@
+import gevent
+import pytest
+
 from geventhttpclient import HTTPClient
-from tests.common import LISTENER, server
+from geventhttpclient.response import HTTPParseError
+from tests.common import LISTENER, assert_pool_slot_is_free, server
 
 BODY = b"0123456789" * 100
 
@@ -133,3 +137,48 @@ def test_100_continue_without_body():
         client = HTTPClient(*LISTENER)
         response = client.get("/", headers={"Expect": "100-continue"})
         assert response.status_code == 204
+
+
+def test_parse_error_instead_of_100_continue_releases_the_pool_slot():
+    def garbage(sock, addr):
+        read_headers(sock)
+        sock.sendall(b"garbage\r\n\r\n")
+
+    with server(garbage):
+        client = HTTPClient(*LISTENER)
+        with pytest.raises(HTTPParseError):
+            client.post("/", body=BODY, headers={"Expect": "100-continue"})
+        assert_pool_slot_is_free(client)
+
+
+def test_timeout_after_100_continue_releases_the_pool_slot_once():
+    def no_final_response(sock, addr):
+        read_headers(sock)
+        sock.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+        gevent.sleep(1)
+
+    with server(no_final_response):
+        client = HTTPClient(*LISTENER, network_timeout=0.1)
+        with pytest.raises(TimeoutError):
+            client.post("/", body=BODY, headers={"Expect": "100-continue"})
+        assert_pool_slot_is_free(client)
+
+
+def test_response_sent_with_100_continue_survives_a_broken_body_upload():
+    """The server answers right after the interim response and closes the
+    connection, so sending the body fails; its answer must not get lost."""
+
+    def reject_after_continue(sock, addr):
+        read_headers(sock)
+        sock.sendall(
+            b"HTTP/1.1 100 Continue\r\n\r\n"
+            b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n"
+            b"Connection: close\r\n\r\n"
+        )
+        sock.close()
+
+    with server(reject_after_continue):
+        client = HTTPClient(*LISTENER)
+        # large enough to fail on the closed connection
+        response = client.post("/", body=BODY * 10_000, headers={"Expect": "100-continue"})
+        assert response.status_code == 413

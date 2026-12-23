@@ -5,8 +5,7 @@ import gevent.socket
 import pytest
 
 from geventhttpclient.client import CRLF, HTTPClient
-from geventhttpclient.response import HTTPParseError
-from tests.common import LISTENER, server
+from tests.common import LISTENER, assert_pool_slot_is_free, server
 
 
 def wrong_response_status_line(sock, addr):
@@ -155,61 +154,44 @@ def test_timeout_during_chunked_readline():
         assert len(chunks) == 3
 
 
-def _assert_pool_slot_is_free(client):
-    # the only slot of the pool must be available again
-    with gevent.Timeout(1):
-        client._connection_pool.get_socket().close()
-
-
 def _read_only(sock, addr):
     while sock.recv(4096):
         pass
 
 
-def test_failing_body_iterable_releases_the_pool_slot():
+def _stalling_body():
+    yield b"first"
+    gevent.sleep(10)
+
+
+def _post_with_failing_body(client):
     def body():
         yield b"first"
         raise KeyError("broken body")
 
+    with pytest.raises(KeyError):
+        client.post("/", body=body())
+
+
+def _post_until_gevent_timeout(client):
+    with pytest.raises(gevent.Timeout), gevent.Timeout(0.1):
+        client.post("/", body=_stalling_body())
+
+
+def _post_in_killed_greenlet(client):
+    greenlet = gevent.spawn(client.post, "/", body=_stalling_body())
+    gevent.sleep(0.1)
+    greenlet.kill()
+    assert isinstance(greenlet.value, gevent.GreenletExit)
+
+
+@pytest.mark.parametrize(
+    "interrupted_post",
+    [_post_with_failing_body, _post_until_gevent_timeout, _post_in_killed_greenlet],
+    ids=["failing-body", "gevent-timeout", "killed-greenlet"],
+)
+def test_interrupted_sending_releases_the_pool_slot(interrupted_post):
     with server(_read_only):
         client = HTTPClient(*LISTENER)
-        with pytest.raises(KeyError):
-            client.post("/", body=body())
-        _assert_pool_slot_is_free(client)
-
-
-def test_gevent_timeout_while_sending_releases_the_pool_slot():
-    def body():
-        yield b"first"
-        gevent.sleep(10)
-
-    with server(_read_only):
-        client = HTTPClient(*LISTENER)
-        with pytest.raises(gevent.Timeout), gevent.Timeout(0.1):
-            client.post("/", body=body())
-        _assert_pool_slot_is_free(client)
-
-
-def test_parse_error_instead_of_100_continue_releases_the_pool_slot():
-    def garbage(sock, addr):
-        sock.recv(4096)
-        sock.sendall(b"garbage\r\n\r\n")
-
-    with server(garbage):
-        client = HTTPClient(*LISTENER)
-        with pytest.raises(HTTPParseError):
-            client.post("/", body=b"body", headers={"Expect": "100-continue"})
-        _assert_pool_slot_is_free(client)
-
-
-def test_timeout_after_100_continue_releases_the_pool_slot_once():
-    def no_final_response(sock, addr):
-        sock.recv(4096)
-        sock.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
-        gevent.sleep(1)
-
-    with server(no_final_response):
-        client = HTTPClient(*LISTENER, network_timeout=0.1)
-        with pytest.raises(TimeoutError):
-            client.post("/", body=b"body", headers={"Expect": "100-continue"})
-        _assert_pool_slot_is_free(client)
+        interrupted_post(client)
+        assert_pool_slot_is_free(client)

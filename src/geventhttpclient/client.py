@@ -460,7 +460,9 @@ class HTTPClient:
                         remainder, final_data = self._wait_for_continue_response(sock, method)
                     except HTTPConnectionClosed:
                         if attempts_left > 0:
-                            # no response object was created, release the socket
+                            # no response object was created, release the
+                            # socket; without a retry, the handler for any
+                            # other error below releases it
                             self._connection_pool.release_socket(sock)
                             attempts_left -= 1
                             continue
@@ -470,9 +472,11 @@ class HTTPClient:
                         # response, return it and do not send the body
                         pre_buffered = final_data
                     else:
-                        self._send_body_after_continue(sock, body, chunked)
                         assert remainder is not None
+                        # set before sending: a server which breaks the
+                        # connection during the body may have answered already
                         pre_buffered = remainder
+                        self._send_body_after_continue(sock, body, chunked)
                 elif chunked:
                     # Note: on retry, file-like/iterable bodies continue
                     # from their current position or are exhausted, same
@@ -509,6 +513,7 @@ class HTTPClient:
                         block_size=self.block_size,
                         method=method.upper(),
                         headers_type=self.headers_type,
+                        pre_buffered=pre_buffered,
                     )
                 except (gevent.socket.error, HTTPParseError):
                     # no pending (valid) response, socket is released already

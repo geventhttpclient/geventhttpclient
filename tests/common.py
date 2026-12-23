@@ -118,3 +118,10 @@ def check_upload(body, headers=None, length=None):
         return []
 
     return wsgi_handler
+
+
+def assert_pool_slot_is_free(client):
+    """The only slot of the connection pool of the client is available."""
+    with gevent.Timeout(1):
+        sock = client._connection_pool.get_socket()
+    client._connection_pool.release_socket(sock)
