@@ -24,11 +24,13 @@ __all__ = [
     "HTTPParseError",
     "HTTPProtocolViolationError",
     "InvalidURL",
+    "MissingSchemeError",
     "RequestError",
     "RetriesExceeded",
     "StreamConsumedError",
     "UnrewoundBodyError",
     "UnsupportedRedirectSchemeError",
+    "UnsupportedSchemeError",
 ]
 
 
@@ -45,8 +47,18 @@ class ConnectTimeoutError(TimeoutError):
     handshake, timed out."""
 
 
-class InvalidURL(Exception):
-    pass
+class InvalidURL(ValueError):
+    """A URL cannot be parsed or requested: a bad port, a bad IPv6 address,
+    no host, or an invalid percent-escape sequence. The ValueError of
+    urllib.parse, if any, is its __cause__."""
+
+
+class MissingSchemeError(InvalidURL):
+    """A URL to request has no scheme; http or https is required."""
+
+
+class UnsupportedSchemeError(InvalidURL):
+    """A URL to request has a scheme other than http or https."""
 
 
 class ContentDecodingError(ValueError):

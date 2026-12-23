@@ -4,14 +4,19 @@ import urllib.request
 from email.message import Message
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from io import BytesIO, StringIO
-from types import MappingProxyType
+from types import MappingProxyType, NoneType
 
 import gevent.event
 import gevent.server
 import pytest
 
 from geventhttpclient.connectionpool import ConnectionPool
-from geventhttpclient.errors import ContentDecodingError
+from geventhttpclient.errors import (
+    ContentDecodingError,
+    InvalidURL,
+    MissingSchemeError,
+    UnsupportedSchemeError,
+)
 from geventhttpclient.header import Headers
 from geventhttpclient.response import HTTPParseError
 from geventhttpclient.url import URL
@@ -29,8 +34,10 @@ from tests.common import (
     HTTPBIN_HOST,
     LISTENER,
     LISTENER_URL,
+    TEST_HOST,
     TEST_PORT,
     check_upload,
+    header_echo_server,
     parse_request_headers,
     read_headers,
     recording_app,
@@ -620,21 +627,55 @@ def test_redirect_307_resends_the_full_body():
 
 
 def test_redirect_refuses_foreign_schemes():
-    """A redirect must stay within http(s); HTTPClient.from_url would degrade
-    anything else to plain http. The request stays on the original URL."""
+    """A redirect must stay within http(s). The request stays on the original
+    URL."""
     req = CompatRequest("https://example.com/", headers=Headers())
     with pytest.raises(UnsupportedRedirectSchemeError):
         req.redirect(302, "ftp://other.example.com/file")
     assert req.url == "https://example.com/"
 
 
-def test_redirect_to_foreign_scheme_is_refused_end_to_end():
+@pytest.mark.parametrize(
+    ("location", "expected"),
+    [
+        ("ftp://other.example.com/file", UnsupportedRedirectSchemeError),
+        ("http:///file", InvalidURL),
+        (f"http://{TEST_HOST}:99999/", InvalidURL),
+        ("http://[::1/", InvalidURL),
+    ],
+    ids=["ftp", "no-host", "port-out-of-range", "bad-ipv6"],
+)
+def test_redirect_to_a_url_that_cannot_be_requested_is_refused(location, expected):
     def handler(env, start_response):
-        start_response("302 Found", [("Location", "ftp://other.example.com/file")])
+        start_response("302 Found", [("Location", location)])
         return []
 
-    with wsgiserver(handler), pytest.raises(UnsupportedRedirectSchemeError):
+    with wsgiserver(handler), pytest.raises(expected) as raised:
         UserAgent().urlopen(LISTENER_URL)
+    assert type(raised.value) is expected
+
+
+@pytest.mark.parametrize(
+    ("url", "expected", "cause"),
+    [
+        (f"//{TEST_HOST}:{TEST_PORT}/", MissingSchemeError, NoneType),
+        (f"{TEST_HOST}:{TEST_PORT}/", MissingSchemeError, NoneType),
+        (f"ftp://{TEST_HOST}:{TEST_PORT}/", UnsupportedSchemeError, NoneType),
+        ("http:///file", InvalidURL, NoneType),
+        (f"http://{TEST_HOST}:99999/", InvalidURL, ValueError),
+        ("http://[::1/", InvalidURL, ValueError),
+    ],
+    ids=["scheme-relative", "no-scheme", "ftp", "no-host", "port-out-of-range", "bad-ipv6"],
+)
+def test_url_that_cannot_be_requested_is_refused_before_sending(url, expected, cause):
+    """Only http and https URLs with a host are requested; anything else
+    raises an InvalidURL, which is a ValueError, before a connection is made."""
+    with header_echo_server() as received, pytest.raises(expected) as raised:
+        UserAgent().urlopen(url)
+    assert type(raised.value) is expected
+    assert isinstance(raised.value, ValueError)
+    assert type(raised.value.__cause__) is cause
+    assert received == []
 
 
 _REDIRECT_METHOD_CASES = [

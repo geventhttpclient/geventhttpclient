@@ -311,7 +311,10 @@ root as well:
   - `HTTPProtocolViolationError`: the server sent data after the end of the response
 - `ConnectTimeoutError` (a `TimeoutError`): connecting, including a proxy tunnel and the TLS
   handshake, timed out
-- `InvalidURL`: a URL holds an invalid percent-escape sequence
+- `InvalidURL` (a `ValueError`): a URL cannot be requested: it has no host, a bad port or IPv6
+  address, or an invalid percent-escape sequence. It is raised before anything is sent
+  - `MissingSchemeError`, `UnsupportedSchemeError`: the URL has no scheme, or one other than `http`
+    and `https`
 - `RequestError`: raised by `UserAgent` and `Session`; carries the `url`
   - `RetriesExceeded`, `BadStatusCode`, `EmptyResponse`, `UnrewoundBodyError`,
     `UnsupportedRedirectSchemeError`

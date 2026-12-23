@@ -11,7 +11,13 @@ import gevent.socket
 
 from geventhttpclient import __version__
 from geventhttpclient.connectionpool import ConnectionPool, SSLConnectionPool
-from geventhttpclient.errors import HTTPConnectionClosed, HTTPParseError
+from geventhttpclient.errors import (
+    HTTPConnectionClosed,
+    HTTPParseError,
+    InvalidURL,
+    MissingSchemeError,
+    UnsupportedSchemeError,
+)
 from geventhttpclient.header import (
     Headers,
     HeadersDataType,
@@ -277,8 +283,23 @@ class HTTPClient:
 
     @classmethod
     def from_url(cls, url: str | URL, **kw: Any) -> "HTTPClient":
+        """Return a client for the scheme, host and port of url.
+
+        Every request of UserAgent, its redirects included, gets its client
+        here. A URL without an http or https scheme or without a host is
+        refused before anything is sent: MissingSchemeError,
+        UnsupportedSchemeError or InvalidURL.
+        """
         if not isinstance(url, URL):
             url = URL(url)
+        if not url.scheme:
+            raise MissingSchemeError(f"Invalid URL {str(url)!r}: no scheme, use http or https")
+        if url.scheme not in (PROTO_HTTP, PROTO_HTTPS):
+            raise UnsupportedSchemeError(
+                f"Invalid URL {str(url)!r}: unsupported scheme {url.scheme!r}, use http or https"
+            )
+        if not url.host:
+            raise InvalidURL(f"Invalid URL {str(url)!r}: no host")
         enable_ssl = url.scheme == PROTO_HTTPS
         if not enable_ssl:
             kw.pop("ssl_options", None)
