@@ -911,6 +911,18 @@ _ConnectionError = _requests.ConnectionError
             (_requests.Timeout,),
             (_errors.RetriesExceeded, TimeoutError),
         ),
+        # the server reads no body; 64 MiB is more than the socket buffers
+        # of both sides take
+        (
+            _silent_server,
+            _TIMEOUTS,
+            "POST",
+            lambda: _BASE,
+            {"data": b"x" * 64 * 1024 * 1024},
+            _ConnectionError,
+            (),
+            (_errors.RetriesExceeded, _errors.WriteTimeoutError),
+        ),
         (
             lambda: _wsgiserver(_redirect_loop_app),
             {"max_redirects": 2},
@@ -977,6 +989,7 @@ _ConnectionError = _requests.ConnectionError
         "connect-timeout",
         "read-timeout-get",
         "read-timeout-post",
+        "write-timeout",
         "redirect-limit",
         "missing-schema",
         "invalid-schema",
@@ -1006,6 +1019,9 @@ def test_engine_errors_are_translated(
     assert type(cause) is causes[0]
     if len(causes) > 1:
         assert type(cause.original) is causes[1]
+    if causes[-1] is _errors.WriteTimeoutError:
+        # like requests, without the ProtocolError of urllib3 around the args
+        assert error.args == (("Connection aborted.", cause.original),)
     if expected is _requests.TooManyRedirects:
         assert error.response.status_code == 302
         assert error.request is error.response.request

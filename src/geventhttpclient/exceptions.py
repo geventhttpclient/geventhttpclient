@@ -119,7 +119,15 @@ class SSLError(ConnectionError):
 class ProxyError(ConnectionError, errors.ProxyError):
     """A proxy error occurred: the proxy did not open the tunnel of a CONNECT
     request. It is an errors.ProxyError too, with the url, status_code and
-    status_line of the error it translates."""
+    status_line of the error it translates.
+
+    Unlike requests, which raises a ConnectionError, a proxy that closes the
+    connection without answering raises this error too.
+    """
+
+    def __str__(self) -> str:
+        # the message in args, like requests, not the one of errors.ProxyError
+        return OSError.__str__(self)
 
 
 class Timeout(RequestException):
