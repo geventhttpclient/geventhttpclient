@@ -391,6 +391,10 @@ class CompatResponse:
 
     def unzipped(self, gzip: bool = True, br: bool = False) -> bytes:
         bodystr = self._read_raw_content()
+        if not bodystr:
+            # e.g. HEAD or 304 responses describe the encoding of a body which
+            # is not sent
+            return b""
         if gzip:
             return zlib.decompress(bodystr, 16 + zlib.MAX_WBITS)
         elif br:
@@ -798,6 +802,12 @@ class UserAgent:
                     ret += "UnicodeDecodeError" + "\n\n"
             elif isinstance(payload, str):
                 ret += payload + "\n\n"
+        try:
+            body = resp.content.decode(encoding, errors="replace")
+        except (ValueError, zlib.error, brotli.error) as e:
+            # broken or unknown content encoding; must not hide the error this
+            # text is collected for
+            body = f"{type(e).__name__}: {e}"
         ret += (
             "RESPONSE: "
             + resp._response.version
@@ -806,7 +816,7 @@ class UserAgent:
             + "\n"
             + header_str
             + "\n\n"
-            + resp.content.decode(encoding)
+            + body
         )
         return ret
 
