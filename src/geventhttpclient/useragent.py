@@ -562,6 +562,9 @@ class UserAgent:
         # this constructor.
         if insecure:
             kw["insecure"] = True
+        # the default headers are sent from here only, so that a None in the
+        # headers of the agent or of a request leaves them out
+        kw["headers"] = dict.fromkeys(HTTPClient.DEFAULT_HEADERS)
         self.clientpool = HTTPClientPool(**kw)
 
     def close(self) -> None:

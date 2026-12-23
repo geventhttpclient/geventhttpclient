@@ -582,18 +582,24 @@ def test_none_header_is_not_sent():
     assert headers["x-kept"] == "yes"
 
 
-def test_none_header_removes_the_session_header_of_the_same_name():
-    with _header_echo_server() as received, _Session(headers={"X-Tenant": "acme"}) as session:
-        session.get(f"{_BASE}/", headers={"X-Tenant": None})
+@pytest.mark.parametrize(
+    ("field", "session_headers"),
+    [("X-Tenant", {"X-Tenant": "acme"}), ("User-Agent", None)],
+    ids=["session-header", "default-user-agent"],
+)
+def test_none_header_removes_the_session_header_of_the_same_name(field, session_headers):
+    with _header_echo_server() as received, _Session(headers=session_headers) as session:
+        session.get(f"{_BASE}/", headers={field: None})
     headers = received[0].headers
-    assert "x-tenant" not in headers
+    assert field.lower() not in headers
 
 
-def test_none_header_in_the_session_headers_is_not_sent():
-    with _header_echo_server() as received, _Session(headers={"X-Tenant": None}) as session:
+@pytest.mark.parametrize("field", ["X-Tenant", "User-Agent"], ids=["other-header", "user-agent"])
+def test_none_header_in_the_session_headers_is_not_sent(field):
+    with _header_echo_server() as received, _Session(headers={field: None}) as session:
         session.get(f"{_BASE}/")
     headers = received[0].headers
-    assert "x-tenant" not in headers
+    assert field.lower() not in headers
 
 
 def _json_echo_app(environ, start_response):

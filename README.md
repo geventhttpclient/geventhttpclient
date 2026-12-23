@@ -103,7 +103,7 @@ s.get("https://github.com").content
 ```
 
 A header whose value is `None` is left out, like in `requests`, and a `None` in the request headers
-also drops the session header of the same name.
+also drops the session header of the same name, the default `User-Agent` included.
 
 ### httpx-compatible
 
@@ -169,6 +169,9 @@ print(response.status_code)
 body = response.read()
 client.close()
 ```
+
+The `headers` given to `HTTPClient` are sent with every request; a `None` value there leaves out the
+default header of that name, like `HTTPClient(host, headers={"User-Agent": None})`.
 
 ### Concurrency
 
