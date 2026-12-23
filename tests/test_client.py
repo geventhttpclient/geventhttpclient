@@ -79,10 +79,34 @@ def httpbin():
     return httpbin_client()
 
 
-@pytest.mark.parametrize("request_uri", ["/tp/", "tp/", f"http://{HTTPBIN_HOST}/tp/"])
-def test_build_request(httpbin, request_uri):
-    request_ref = f"GET /tp/ HTTP/1.1\r\nUser-Agent: python/gevent-http-client-{__version__}\r\nHost: {HTTPBIN_HOST}\r\n\r\n"
-    assert httpbin._build_request(METHOD_GET, request_uri) == request_ref
+def _httpbin_client_from_url():
+    return HTTPClient.from_url(f"http://{HTTPBIN_HOST}/")
+
+
+@pytest.mark.parametrize(
+    ("make_client", "request_uri", "path"),
+    [
+        pytest.param(httpbin_client, "/tp/", "/tp/", id="origin-form"),
+        pytest.param(httpbin_client, "tp/", "/tp/", id="relative"),
+        pytest.param(httpbin_client, "httpdocs/tp/", "/httpdocs/tp/", id="relative-http-prefix"),
+        pytest.param(httpbin_client, f"http://{HTTPBIN_HOST}/tp/", "/tp/", id="absolute"),
+        pytest.param(
+            httpbin_client, f"http://{HTTPBIN_HOST}:80/tp/", "/tp/", id="absolute-default-port"
+        ),
+        pytest.param(
+            _httpbin_client_from_url, f"http://{HTTPBIN_HOST}/tp/", "/tp/", id="from-url-absolute"
+        ),
+        pytest.param(
+            _httpbin_client_from_url,
+            f"http://{HTTPBIN_HOST}:80/tp/",
+            "/tp/",
+            id="from-url-absolute-default-port",
+        ),
+    ],
+)
+def test_build_request(make_client, request_uri, path):
+    request_ref = f"GET {path} HTTP/1.1\r\nUser-Agent: python/gevent-http-client-{__version__}\r\nHost: {HTTPBIN_HOST}\r\n\r\n"
+    assert make_client()._build_request(METHOD_GET, request_uri) == request_ref
 
 
 def test_build_request_invalid_host(httpbin):
