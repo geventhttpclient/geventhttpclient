@@ -3,6 +3,50 @@
 API changes, deprecations and notable fixes. CI and packaging noise is
 left out unless it affects users of the package.
 
+## 2.7.0 (2026-12-23)
+
+### Added
+
+- `geventhttpclient.header.copy_headers()`, a case-insensitive copy of request headers
+
+### Changed
+
+- `dict(headers)` and `{**headers}` of a `Headers` instance return the header values instead of
+  the internally stored field and value tuples
+- `params` are part of `request.url` and `response.url`, like in `requests`. They therefore also
+  show up in error messages and in the `debug_stream` output, which contain the URL
+- A request whose body can be read only once, like a generator or a pipe, is no longer sent again
+  once the body has started, neither on a retry nor on a 307/308 redirect. A file is sent again from
+  the position it was first sent from, and its `Content-Length` counts from that position
+- `num_bytes_downloaded` of `geventhttpclient.httpx` responses counts the bytes as received, before
+  decoding, for `.content` and all iterators
+
+### Fixed
+
+- A retried or redirected request sends its whole body again, instead of a truncated or empty one
+- The connection pool slot is released when sending a request fails, also on an error of the body
+  iterable, a `gevent.Timeout` or a killed greenlet; before, the pool ran dry and requests hung
+- A response the server sends together with `100 Continue` is no longer lost when the sending of
+  the body breaks afterwards, also on Windows
+- `httplib2.Http` gives a client back to its pool after a failed request, instead of hanging once
+  as many requests failed as it has clients, and `close()` returns and keeps it usable
+- Headers given as a `Headers` instance together with `auth` or `json` are no longer sent twice,
+  once with the field name as value; an `authorization` header in any case wins over the auth of
+  the session
+- Empty `params` no longer append a `&` to the query, `bytes` params work, and the params of a
+  `URL` object are no longer dropped
+- The responses in `history` keep the URL and request they belong to, instead of the ones of the
+  last redirect
+- An error response whose body cannot be decoded raises `BadStatusCode` instead of a decoding
+  error; a body which fails to decode fails again on the next access instead of coming back empty;
+  a HEAD or 304 response with a `Content-Encoding` has empty content
+- `json()` of `UserAgent` responses decodes compressed bodies, also after `.content` was read
+- `readline()` returns the last line of a body when it lacks the separator, instead of dropping it
+- `bytearray` and `memoryview` bodies are sent, with the length of their bytes as `Content-Length`
+- Connections with file descriptors above 1023 are reused instead of being dropped as dead
+- A retried resumed download no longer duplicates data in the file, and `download()` raises
+  `RetriesExceeded` instead of `UnboundLocalError` when all attempts fail
+
 ## 2.6.3 (2026-12-20)
 
 ### Fixed
