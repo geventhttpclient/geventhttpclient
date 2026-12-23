@@ -206,6 +206,21 @@ def test_body_after_interim_response_is_complete(status):
         assert response.read() == body
 
 
+def test_head_response_with_a_body_does_not_reuse_the_connection():
+    connections = []
+
+    def handler(sock, addr):
+        connections.append(addr)
+        while sock.recv(4096):
+            sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: 4\r\n\r\ndone")
+
+    with server(handler):
+        client = HTTPClient(*LISTENER)
+        assert client.head("/").status_code == 200
+        assert client.head("/").status_code == 200
+    assert len(connections) == 2
+
+
 def early_reject_handler(sock, addr):
     # read only the request headers, then reject and close the connection
     # without reading the request body

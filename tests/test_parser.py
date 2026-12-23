@@ -169,12 +169,20 @@ def test_incomplete_response():
     assert response.should_close()
 
 
+SECOND_RESPONSE = "HTTP/1.1 404 Not Found\r\nContent-Length: 1\r\n\r\nx"
+
+
+@pytest.mark.parametrize(
+    "trailing", ["oolong", SECOND_RESPONSE], ids=["garbage", "second-response"]
+)
 @wrap_refcount
-def test_response_too_long():
+def test_response_too_long(trailing):
     response = HTTPResponse()
-    data = """HTTP/1.1 200 Ok\r\nContent-Length:1\r\n\r\ntoolong"""
+    data = "HTTP/1.1 200 Ok\r\nContent-Length:1\r\n\r\nt" + trailing
     with pytest.raises(HTTPException):
         response.feed(data)
+    assert response.status_code == 200
+    assert response.should_close()
 
 
 @wrap_refcount
@@ -201,13 +209,15 @@ def test_on_message_begin():
         response.feed(RESPONSE)
 
 
-def test_head_response_with_protocol_violating_body_parses():
+@pytest.mark.parametrize("body", ["done", SECOND_RESPONSE], ids=["body", "second-response"])
+def test_head_response_with_protocol_violating_body_parses(body):
     """Servers do send bodies for HEAD responses. The parser completes the
     message at the header end (skip body); the leftover wire bytes must not
     surface as a parse error, and the connection must not be reused."""
     response = HTTPResponse(method="HEAD")
-    response.feed(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone")
+    response.feed("HTTP/1.1 200 OK\r\nX-First: 1\r\nContent-Length: 4\r\n\r\n" + body)
     assert response.status_code == 200
+    assert response["x-first"] == "1"
     assert response.message_complete
     assert response.should_close()
 
