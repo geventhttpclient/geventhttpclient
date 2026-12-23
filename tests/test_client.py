@@ -481,6 +481,13 @@ _FRAMING_ROWS = [
         content_length=["5"],
     ),
     _framing_row(
+        "content-length-leading-zero",
+        lambda _: b"hello",
+        headers={"Content-Length": "05"},
+        sent=b"hello",
+        content_length=["5"],
+    ),
+    _framing_row(
         "transfer-encoding-chunked",
         lambda _: _MULTI_CHUNK_DATA,
         headers={"Transfer-Encoding": "chunked"},
@@ -794,6 +801,11 @@ def test_header_value_that_cannot_be_sent_is_refused(value, error):
         pytest.param(
             b"hello", {"Content-Length": ["5", "5"]}, ValueError, id="content-length-twice"
         ),
+        pytest.param(b"hello", {"Content-Length": "+5"}, ValueError, id="content-length-sign"),
+        pytest.param(
+            b"hello", {"Content-Length": "0 5"}, ValueError, id="content-length-space-inside"
+        ),
+        pytest.param(b"", {"Content-Length": ""}, ValueError, id="content-length-empty"),
         pytest.param(
             b"hello", {"Transfer-Encoding": "gzip"}, ValueError, id="transfer-encoding-gzip"
         ),
