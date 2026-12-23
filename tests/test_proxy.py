@@ -118,16 +118,16 @@ def _get_with_agent(agent_type):
     ids=["client", "requests", "httpx"],
 )
 @pytest.mark.parametrize(
-    ("answer", "status_code"),
+    ("answer", "status_code", "tunnel_failure"),
     [
-        (PROXY_AUTHENTICATION_REQUIRED, 407),
-        (b"HTTP/1.1 403 Forbidden\r\n\r\n", 403),
-        (b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n", 502),
-        (b"", None),
+        (PROXY_AUTHENTICATION_REQUIRED, 407, "407 Proxy Authentication Required"),
+        (b"HTTP/1.1 403 Forbidden\r\n\r\n", 403, "403 Forbidden"),
+        (b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n", 502, "502 Bad Gateway"),
+        (b"", None, "proxy closed the connection without answering"),
     ],
     ids=["407", "403", "502", "closed"],
 )
-def test_proxy_connect_refused(get, expected, answer, status_code):
+def test_proxy_connect_refused(get, expected, answer, status_code, tunnel_failure):
     """A surface raises its ProxyError, with the one of the pool as its
     cause; both carry the answer of the proxy."""
     with (
@@ -148,6 +148,12 @@ def test_proxy_connect_refused(get, expected, answer, status_code):
         assert error.__cause__ is None
     else:
         assert type(error.__cause__) is errors.ProxyError
+    if expected is requests.ProxyError:
+        # the message of requests, without the urllib3 errors around it
+        assert str(error) == str(
+            ("Unable to connect to proxy", OSError(f"Tunnel connection failed: {tunnel_failure}"))
+        )
+    elif expected is httpx.ProxyError:
         assert str(error) == str(error.__cause__)
 
 

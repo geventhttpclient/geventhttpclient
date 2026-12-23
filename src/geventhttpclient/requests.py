@@ -131,7 +131,8 @@ _TRANSLATED_ERRORS: tuple[type[Exception], ...] = (
 _TRANSLATIONS: tuple[tuple[type[Exception], type[RequestException]], ...] = (
     (errors.ProxyError, ProxyError),
     (errors.ConnectTimeoutError, ConnectTimeout),
-    # a WriteTimeoutError too, for which requests has no class of its own
+    # like requests, which aborts the connection when sending times out
+    (errors.WriteTimeoutError, ConnectionError),
     (TimeoutError, ReadTimeout),
     (ssl.SSLError, SSLError),
     (errors.MissingSchemeError, MissingSchema),
@@ -164,6 +165,30 @@ def _copy_proxy_error_fields(error: BaseException, translated: BaseException) ->
         translated.kw_text = error.kw_text
         translated.status_code = error.status_code
         translated.status_line = error.status_line
+
+
+def _get_translated_args(error: Exception) -> tuple[Any, ...]:
+    """Return the args of the requests exception that error translates to.
+
+    For a send timeout and a refused proxy tunnel they are those of requests,
+    without the urllib3 errors that requests wraps them in, and with the error
+    of the engine for a send timeout; otherwise they are the type and the
+    message of error.
+    """
+    if isinstance(error, errors.WriteTimeoutError):
+        # requests: ConnectionError(ProtocolError("Connection aborted.",
+        # TimeoutError("timed out")))
+        return (("Connection aborted.", error),)
+    if isinstance(error, errors.ProxyError):
+        # requests: ProxyError(MaxRetryError("...: Max retries exceeded ...
+        # (Caused by ProxyError("Unable to connect to proxy",
+        # OSError("Tunnel connection failed: 403 Forbidden")))"))
+        if error.status_line is None:
+            failure = "proxy closed the connection without answering"
+        else:
+            failure = error.status_line.partition(" ")[2]
+        return (("Unable to connect to proxy", OSError(f"Tunnel connection failed: {failure}")),)
+    return (f"{type(error).__name__}: {error}",)
 
 
 def _translate(error: Exception, response: "RequestsResponse | None" = None) -> RequestException:
@@ -201,7 +226,7 @@ def _translate(error: Exception, response: "RequestsResponse | None" = None) -> 
         if target is ConnectionError and response is not None:
             # like requests: the connection broke while the body was read
             target = ChunkedEncodingError
-        translated = target(f"{type(error).__name__}: {error}", request=request, response=response)
+        translated = target(*_get_translated_args(error), request=request, response=response)
         _copy_proxy_error_fields(error, translated)
     translated.__cause__ = error
     return translated
