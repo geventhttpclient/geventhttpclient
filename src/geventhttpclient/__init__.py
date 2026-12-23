@@ -6,8 +6,7 @@ try:
     from geventhttpclient._version import __version__ as __version__
 except ImportError:  # source tree without a build step
     __version__ = "0.0.0+unknown"
-from typing import TYPE_CHECKING
-
+from geventhttpclient import exceptions
 from geventhttpclient.api import delete, get, head, options, patch, post, put, request
 from geventhttpclient.auth import BasicAuth
 from geventhttpclient.client import HTTPClient
@@ -31,9 +30,27 @@ from geventhttpclient.errors import (
     UnsupportedRedirectSchemeError,
     UnsupportedSchemeError,
     WriteTimeoutError,
-    _resolve_deprecated_name,
 )
-from geventhttpclient.requests import Session
+
+# the names of the top level of requests; where one is also the name of an
+# exception of the package, the one of requests wins here, and the one of the
+# package stays in geventhttpclient.errors
+from geventhttpclient.exceptions import (
+    ConnectionError,
+    ConnectTimeout,
+    FileModeWarning,
+    HTTPError,
+    JSONDecodeError,
+    ReadTimeout,
+    RequestException,
+    RequestsDependencyWarning,
+    Timeout,
+    TooManyRedirects,
+    URLRequired,
+)
+from geventhttpclient.requests import RequestsResponse as Response
+from geventhttpclient.requests import Session, session
+from geventhttpclient.status_codes import codes
 from geventhttpclient.url import URL
 from geventhttpclient.useragent import UserAgent
 
@@ -41,28 +58,39 @@ __all__ = [
     "URL",
     "BadStatusCode",
     "BasicAuth",
+    "ConnectTimeout",
     "ConnectTimeoutError",
+    "ConnectionError",
     "ContentDecodingError",
     "EmptyResponse",
     "HTTPClient",
     "HTTPConnectionClosed",
+    "HTTPError",
     "HTTPParseError",
     "HTTPProtocolViolationError",
     "HostResolutionError",
     "InvalidURL",
+    "JSONDecodeError",
     "MissingSchemeError",
     "PoolClosedError",
     "ProxyError",
+    "ReadTimeout",
     "RequestError",
+    "RequestException",
+    "Response",
     "RetriesExceeded",
     "Session",
     "StreamConsumedError",
+    "Timeout",
+    "TooManyRedirects",
+    "URLRequired",
     "UnrewoundBodyError",
     "UnsupportedRedirectSchemeError",
     "UnsupportedSchemeError",
     "UserAgent",
     "WriteTimeoutError",
     "__version__",
+    "codes",
     "delete",
     "get",
     "head",
@@ -71,14 +99,5 @@ __all__ = [
     "post",
     "put",
     "request",
+    "session",
 ]
-
-
-if TYPE_CHECKING:
-    # the deprecated name for type checkers; a module level __getattr__
-    # would make every unknown attribute of this module look valid
-    ConnectionError = RequestError
-else:
-
-    def __getattr__(name: str) -> type[RequestError]:
-        return _resolve_deprecated_name(__name__, name)

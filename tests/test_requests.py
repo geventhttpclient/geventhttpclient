@@ -706,6 +706,8 @@ def test_authorization_header_wins_over_auth_in_any_case(client_class):
 # Exceptions, mirroring requests.exceptions
 # ---------------------------------------------------------------------------
 
+import pkgutil as _pkgutil
+import types as _types
 import zlib as _zlib
 from contextlib import contextmanager as _contextmanager
 from contextlib import nullcontext as _nullcontext
@@ -713,48 +715,124 @@ from unittest import mock as _mock
 
 import gevent as _gevent
 import gevent.event as _gevent_event
+import requests as _real_requests
 import requests.exceptions as _requests_exceptions
 
+import geventhttpclient as _geventhttpclient
 from geventhttpclient import errors as _errors
+from geventhttpclient import exceptions as _exceptions
 from geventhttpclient.connectionpool import ConnectionPool as _ConnectionPool
 from tests.common import answering_handler as _answering_handler
 from tests.common import dead_port_url as _dead_port_url
 from tests.common import server as _server
 
-_MIRRORED_EXCEPTIONS = [
-    "RequestException",
-    "InvalidJSONError",
-    "JSONDecodeError",
-    "HTTPError",
-    "ConnectionError",
-    "SSLError",
-    "Timeout",
-    "ConnectTimeout",
-    "ReadTimeout",
-    "TooManyRedirects",
-    "MissingSchema",
-    "InvalidSchema",
-    "InvalidURL",
-    "ChunkedEncodingError",
-    "ContentDecodingError",
-    "StreamConsumedError",
-    "UnrewindableBodyError",
-]
+# The public names of requests that geventhttpclient deliberately does not
+# provide, with the reason
+_NOT_PROVIDED_REQUESTS_NAMES = {
+    "PreparedRequest": "Session has no prepare_request() and send(): it builds and sends "
+    "a request in one call",
+    "Request": "Session has no prepare_request() and send(): it builds and sends a request "
+    "in one call",
+    "adapters": "the transport adapters of urllib3; the engine is the connection pool of "
+    "HTTPClient",
+    "certs": "the certifi wrapper of requests; the CA bundle is an ssl_options of Session",
+    "check_compatibility": "checks the versions of the dependencies of requests",
+    "compat": "the Python 2 and 3 compatibility names of requests",
+    "cookies": "the cookie jar of requests; Session keeps an http.cookiejar.CookieJar",
+    "help": "the bug report information of requests",
+    "hooks": "Session has no event hooks",
+    "models": "the module of Request and PreparedRequest; Response is at the top level",
+    "packages": "the aliases of the vendored modules of requests, like urllib3",
+    "sessions": "Session and session are at the top level",
+    "structures": "CaseInsensitiveDict; the headers are a geventhttpclient.header.Headers",
+    "utils": "the helper functions of requests",
+}
+
+_NOT_PROVIDED_REQUESTS_EXCEPTIONS = {
+    "InvalidHeader": "an invalid header value raises a ValueError or TypeError before "
+    "anything is sent",
+    "InvalidProxyURL": "Session takes the proxy as proxy_host and proxy_port, not as a URL",
+    "RetryError": "a request is retried on errors only, not on a status, and the last "
+    "error is raised",
+}
 
 
-@pytest.mark.parametrize("name", _MIRRORED_EXCEPTIONS)
-def test_exception_hierarchy_matches_requests(name):
-    ours = getattr(_requests, name)
-    theirs = getattr(_requests_exceptions, name)
-    assert {
-        other for other in _MIRRORED_EXCEPTIONS if issubclass(ours, getattr(_requests, other))
-    } == {
-        other
-        for other in _MIRRORED_EXCEPTIONS
-        if issubclass(theirs, getattr(_requests_exceptions, other))
+def _kind(value):
+    if isinstance(value, _types.ModuleType):
+        return "module"
+    if isinstance(value, type):
+        return "class"
+    if callable(value):
+        return "function"
+    return type(value).__name__
+
+
+def _get_public_requests_names(module):
+    """The public names a module of requests defines or exports, its
+    submodules included; not the ones it imports for its own use, like
+    logging or urllib3."""
+    names = {
+        name
+        for name, value in vars(module).items()
+        if not name.startswith("_")
+        and (
+            name in getattr(module, "__all__", ())
+            or (
+                value.__name__.startswith("requests.")
+                if isinstance(value, _types.ModuleType)
+                else getattr(value, "__module__", "").startswith("requests")
+            )
+        )
     }
-    for builtin in (OSError, ValueError, TypeError, json.JSONDecodeError):
-        assert issubclass(ours, builtin) or not issubclass(theirs, builtin)
+    if hasattr(module, "__path__"):
+        names |= {
+            info.name for info in _pkgutil.iter_modules(module.__path__) if info.name[0] != "_"
+        }
+    return names
+
+
+def _get_bases_in(cls, module, names):
+    """The names in module of the classes of which cls is a subclass."""
+    return {name for name in names if issubclass(cls, getattr(module, name))}
+
+
+@pytest.mark.parametrize(
+    ("theirs", "ours", "not_provided"),
+    [
+        (_real_requests, _geventhttpclient, _NOT_PROVIDED_REQUESTS_NAMES),
+        (_requests_exceptions, _exceptions, _NOT_PROVIDED_REQUESTS_EXCEPTIONS),
+    ],
+    ids=["root", "exceptions"],
+)
+def test_public_names_match_requests(theirs, ours, not_provided):
+    """Every public name of requests is provided with the same kind, the
+    exceptions with the same hierarchy and as the same classes as in
+    geventhttpclient.exceptions, or it is deliberately not provided."""
+    names = _get_public_requests_names(theirs)
+    assert set(not_provided) <= names
+    provided = sorted(names - set(not_provided))
+    assert [name for name in provided if not hasattr(ours, name)] == []
+    assert [name for name in not_provided if hasattr(ours, name)] == []
+    for name in provided:
+        their_value, our_value = getattr(theirs, name), getattr(ours, name)
+        assert _kind(our_value) == _kind(their_value), name
+        if their_value is getattr(_requests_exceptions, name, None):
+            assert our_value is getattr(_exceptions, name)
+    classes = [name for name in provided if isinstance(getattr(theirs, name), type)]
+    for name in classes:
+        our_class, their_class = getattr(ours, name), getattr(theirs, name)
+        assert _get_bases_in(our_class, ours, classes) == _get_bases_in(
+            their_class, theirs, classes
+        ), name
+        # a class may derive from an exception of the package too, like
+        # ContentDecodingError from a ValueError instead of a urllib3 error
+        for builtin in (OSError, ValueError, TypeError, json.JSONDecodeError, Warning):
+            assert issubclass(our_class, builtin) or not issubclass(their_class, builtin)
+
+
+@pytest.mark.parametrize("name", _exceptions.__all__)
+def test_requests_module_exports_the_requests_exceptions(name):
+    assert getattr(_requests, name) is getattr(_exceptions, name)
 
 
 @_contextmanager
@@ -1009,3 +1087,43 @@ def test_body_errors_are_translated(raw, after, access, expected, bases, cause):
     assert type(error.__cause__) is cause
     assert error.response is response
     assert error.request is response.request
+
+
+def _docs_app(environ, start_response):
+    if environ["PATH_INFO"] == "/missing":
+        start_response("404 Not Found", [("Content-Length", "0")])
+        return [b""]
+    start_response("200 OK", [("Content-Type", "text/plain")])
+    return [b"ok"]
+
+
+def _get_like_the_requests_docs(url, **kwargs):
+    """The error handling of the requests documentation, with geventhttpclient
+    imported as requests. Returns the body, or the name of the except clause
+    that caught the error."""
+    import geventhttpclient as requests
+
+    try:
+        r = requests.get(url, **kwargs)
+        r.raise_for_status()
+    except requests.exceptions.HTTPError as err:
+        return f"HTTPError {err.response.status_code}"
+    except requests.ConnectionError:
+        return "ConnectionError"
+    except requests.Timeout:
+        return "Timeout"
+    return r.text
+
+
+@pytest.mark.parametrize(
+    ("make_url", "kwargs", "expected"),
+    [
+        (lambda: f"{_BASE}/", {}, "ok"),
+        (lambda: f"{_BASE}/missing", {}, "HTTPError 404"),
+        (_dead_port_url, {}, "ConnectionError"),
+    ],
+    ids=["ok", "http-error", "connection-error"],
+)
+def test_requests_docs_code_runs_on_geventhttpclient(make_url, kwargs, expected):
+    with _wsgiserver(_docs_app), _gevent.Timeout(5):
+        assert _get_like_the_requests_docs(make_url(), **kwargs) == expected
