@@ -348,6 +348,8 @@ def _socket_body(data):
         pytest.param(io.BytesIO, id="file-without-fileno"),
         pytest.param(_pipe_body, id="pipe"),
         pytest.param(_socket_body, id="socket"),
+        pytest.param(lambda data: [data[:100], data[100:]], id="list"),
+        pytest.param(lambda data: (data[:100], data[100:]), id="tuple"),
     ],
 )
 def test_post_chunked_request_auto_for_body_of_unknown_length(make_body):
@@ -358,7 +360,8 @@ def test_post_chunked_request_auto_for_body_of_unknown_length(make_body):
         client = HTTPClient(*LISTENER, block_size=1024)
         response = client.post("/", body=request_body)
         assert response.status_code == 200
-    request_body.close()
+    if hasattr(request_body, "close"):
+        request_body.close()
 
 
 def test_post_chunked_request_empty_body_with_header():
@@ -481,6 +484,12 @@ def test_chunked_transfer_header_override():
         client = HTTPClient(*LISTENER, headers={"Transfer-Encoding": "chunked"})
         response = client.post("/", body=b"data", headers={"Transfer-Encoding": "identity"})
         assert response.status_code == 200
+
+
+def test_mapping_body_is_refused():
+    with header_echo_server() as received, pytest.raises(TypeError):
+        HTTPClient(*LISTENER).post("/", body={"a": "1"})
+    assert received == []
 
 
 def test_body_of_unknown_length_is_chunked_despite_transfer_encoding_identity():
