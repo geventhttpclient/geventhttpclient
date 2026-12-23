@@ -190,6 +190,22 @@ def test_response_chunks_iter():
         assert b"".join(chunks) == b"0123456789"
 
 
+@pytest.mark.parametrize("status", [100, 102, 103], ids=["continue", "processing", "early-hints"])
+def test_body_after_interim_response_is_complete(status):
+    body = b"x" * 65536
+
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(b"HTTP/1.1 %d Interim\r\n\r\n" % status)
+        sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: %d\r\n\r\n" % len(body))
+        sock.sendall(body)
+
+    with server(handler):
+        response = HTTPClient(*LISTENER).get("/")
+        assert response.status_code == 200
+        assert response.read() == body
+
+
 def early_reject_handler(sock, addr):
     # read only the request headers, then reject and close the connection
     # without reading the request body

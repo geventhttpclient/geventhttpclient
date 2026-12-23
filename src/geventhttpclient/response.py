@@ -334,7 +334,10 @@ class HTTPSocketResponse(HTTPResponse):
 
     def _on_message_complete(self) -> None:
         super()._on_message_complete()
-        self.release()
+        # an interim 1xx response is followed by the final response on the
+        # same connection (RFC 9110 section 15.2)
+        if self.get_code() >= 200:
+            self.release()
 
     def __enter__(self) -> Self:
         return self
