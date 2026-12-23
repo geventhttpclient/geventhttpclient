@@ -3,6 +3,7 @@
 import base64
 import gzip
 import zlib
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 
 import brotli
@@ -222,8 +223,11 @@ def test_iterators_undo_the_content_encoding(iterate, encoding, content_first):
     """The same decoded body, or the body as received for an unknown coding,
     streamed chunk by chunk or served from the content, which lets the
     iterators run more than once."""
-    with wsgiserver(_encoded_text_app), Client() as client:
-        response = client.get(f"{BASE}/{encoding}")
+    with (
+        wsgiserver(_encoded_text_app),
+        Client() as client,
+        client.stream("GET", f"{BASE}/{encoding}") as response,
+    ):
         if content_first:
             assert response.content == _TEXT.encode()
             assert iterate(response) == _TEXT
@@ -381,8 +385,7 @@ def test_num_bytes_downloaded_counts_the_received_body(consume):
         start_response("200 OK", [("Content-Encoding", "gzip")])
         return [_GZIPPED_LINES]
 
-    with wsgiserver(gzip_app), Client() as client:
-        response = client.get(f"{BASE}/")
+    with wsgiserver(gzip_app), Client() as client, client.stream("GET", BASE) as response:
         consume(response)
     # httpx counts the bytes as received, before decoding
     assert response.num_bytes_downloaded == len(_GZIPPED_LINES)
@@ -462,6 +465,63 @@ def test_setting_the_encoding_after_the_text_raises():
         assert response.text == "ok"
         with pytest.raises(ValueError):
             response.encoding = "utf-8"
+
+
+_LARGE_BODY = b"x" * (64 * 1024)
+
+
+def _large_body_app(environ, start_response):
+    start_response("200 OK", [("Content-Length", str(len(_LARGE_BODY)))])
+    return [_LARGE_BODY]
+
+
+def _open_with_request(client):
+    return nullcontext(client.get(BASE))
+
+
+@contextmanager
+def _open_with_stream(client):
+    with client.stream("GET", BASE) as response:
+        yield response
+
+
+@pytest.mark.parametrize(
+    ("open_response", "expected"),
+    [(_open_with_request, len(_LARGE_BODY)), (_open_with_stream, 0)],
+    ids=["request", "stream"],
+)
+def test_only_stream_leaves_the_body_unread(open_response, expected):
+    with (
+        wsgiserver(_large_body_app),
+        Client() as client,
+        gevent.Timeout(3),
+        open_response(client) as response,
+    ):
+        assert response.num_bytes_downloaded == expected
+
+
+def test_read_responses_free_their_connection():
+    """The client has one connection per host; a body left unread would
+    hold it."""
+    with wsgiserver(_large_body_app), Client() as client, gevent.Timeout(3):
+        responses = [client.get(BASE), client.get(BASE)]
+    assert [response.content for response in responses] == [_LARGE_BODY, _LARGE_BODY]
+
+
+def test_client_sends_a_request_once_by_default():
+    connections = []
+    release = gevent.event.Event()
+
+    def stalling_handler(sock, addr):
+        connections.append(addr)
+        read_headers(sock)
+        release.wait(5)
+
+    with server(stalling_handler), Client(network_timeout=0.1) as client, gevent.Timeout(3):
+        with pytest.raises(ReadTimeout):
+            client.get(BASE)
+        release.set()
+    assert len(connections) == 1
 
 
 def test_stream_context_closes_response():
@@ -638,9 +698,9 @@ def _post_unread_body(client, head_read):
 
 def _get_and_access_body(name):
     def access(client, head_read):
-        response = client.get(BASE)
-        head_read.set()
-        _BODY_ACCESSES[name](response)
+        with client.stream("GET", BASE) as response:
+            head_read.set()
+            _BODY_ACCESSES[name](response)
 
     return access
 
