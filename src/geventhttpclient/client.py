@@ -37,11 +37,12 @@ IDEMPOTENT_METHODS = frozenset(("GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELET
 _BODY_CARRYING_METHODS = frozenset(("POST", "PUT", "PATCH"))
 
 
-def _may_retry_after_send_error(method: str) -> bool:
-    """RFC 9110 section 9.2.2: a client SHOULD NOT automatically retry a
-    request with a non-idempotent method once it may have been processed.
-    After a send error part or all of the body may have reached the server,
-    so the retry is limited to idempotent methods."""
+def is_idempotent(method: str) -> bool:
+    """Return whether a request with this method may be retried automatically.
+
+    RFC 9110 section 9.2.2: a client SHOULD NOT automatically retry a request
+    with a non-idempotent method once it may have been processed.
+    """
     return method.upper() in IDEMPOTENT_METHODS
 
 
@@ -492,7 +493,7 @@ class HTTPClient:
             not or cannot be sent again."""
             return (
                 attempts_left > 0
-                and _may_retry_after_send_error(method)
+                and is_idempotent(method)
                 and (not body_started or _rewind_body(body, body_position))
             )
 
