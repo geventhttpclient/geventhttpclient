@@ -22,7 +22,7 @@ from geventhttpclient.response import (
     HTTPResponse,
     HTTPSocketPoolResponse,
 )
-from geventhttpclient.url import URL
+from geventhttpclient.url import DEFAULT_PORTS, URL
 
 # RFC 9110 section 9.1 and section 5.1: a method and a header field name
 # are tokens. Section 3: a request target carries no whitespace and no
@@ -356,8 +356,18 @@ class HTTPClient:
         self.block_size = block_size
 
         scheme = PROTO_HTTPS if self.ssl else PROTO_HTTP
-        port_str = f":{port}" if port else ""
-        self._base_url_string = f"{scheme}://{self.host}{port_str}/"
+        origin = f"{scheme}://{self.host}"
+        if self.port == DEFAULT_PORTS[scheme]:
+            # RFC 3986 section 6.2.3: the default port of the scheme is left
+            # out, an absolute request URI names this origin with or without it
+            self._base_url_string = origin + SLASH
+            self._accepted_base_urls: tuple[str, ...] = (
+                self._base_url_string,
+                f"{origin}:{self.port}/",
+            )
+        else:
+            self._base_url_string = f"{origin}:{self.port}/"
+            self._accepted_base_urls = (self._base_url_string,)
 
     def close(self) -> None:
         self._connection_pool.close()
@@ -459,13 +469,15 @@ class HTTPClient:
             if request_uri.startswith(SLASH):
                 base_url = base_url[:-1]
             request_url = base_url + request_url
-        elif not request_url.startswith((SLASH, PROTO_HTTP)):
-            request_url = SLASH + request_url
-        elif request_url.startswith(PROTO_HTTP):
-            if request_url.startswith(self._base_url_string):
-                request_url = request_url[len(self._base_url_string) - 1 :]
+        elif request_url.startswith((PROTO_HTTP + "://", PROTO_HTTPS + "://")):
+            for base_url in self._accepted_base_urls:
+                if request_url.startswith(base_url):
+                    request_url = request_url[len(base_url) - 1 :]
+                    break
             else:
                 raise ValueError("Invalid host in URL")
+        elif not request_url.startswith(SLASH):
+            request_url = SLASH + request_url
 
         request = method + WHITESPACE + request_url + WHITESPACE + self.version + CRLF
 
