@@ -10,7 +10,6 @@ from typing import Any, ClassVar, TypeVar, cast
 
 from geventhttpclient import errors, useragent
 from geventhttpclient.auth import resolve_auth
-from geventhttpclient.errors import BadStatusCode
 from geventhttpclient.header import (
     Headers,
     HeadersDataType,
@@ -137,8 +136,27 @@ class JSONDecodeError(InvalidJSONError, jsonlib.JSONDecodeError):
         return jsonlib.JSONDecodeError.__reduce__(self)
 
 
-class HTTPError(RequestException):
-    """An HTTP error occurred."""
+# the response of BadStatusCode is a CompatResponse, this one the subclass
+# RequestsResponse, which mypy does not accept from two bases
+class HTTPError(RequestException, errors.BadStatusCode):  # type: ignore[misc]
+    """An HTTP error occurred: raise_for_status() found a 4xx or 5xx status.
+
+    It is a BadStatusCode too, which raise_for_status() raised before, with
+    the URL and the status code of the response as its url and code.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        request: useragent.CompatRequest | None = None,
+        response: "RequestsResponse | None" = None,
+    ) -> None:
+        super().__init__(*args, request=request, response=response)
+        # the fields of BadStatusCode, whose __init__ is not called
+        self.url = response.url if response is not None else None
+        self.code = response.status_code if response is not None else 0
+        self.text = str(self)
+        self.kw_text = ""
 
 
 class ConnectionError(RequestException):
@@ -406,15 +424,18 @@ class RequestsResponse(useragent.CompatResponse):
         return out
 
     def raise_for_status(self) -> None:
-        if 400 <= self.status_code < 600:
-            # requests' HTTPError carries the response and request that caused
-            # it - mirror that so callers can inspect them after catching
-            error = BadStatusCode(self.url)
-            error.code = self.status_code
-            error.text = f"{self.status_code} {self.reason} Error for url: {self.url}"
-            error.response = self
-            error.request = self._request
-            raise error
+        """Raise HTTPError, with this response and its request, for a 4xx or
+        5xx status."""
+        if 400 <= self.status_code < 500:
+            raise HTTPError(
+                f"{self.status_code} Client Error: {self.reason} for url: {self.url}",
+                response=self,
+            )
+        if 500 <= self.status_code < 600:
+            raise HTTPError(
+                f"{self.status_code} Server Error: {self.reason} for url: {self.url}",
+                response=self,
+            )
 
     @property
     def cookies(self) -> CookieJar:

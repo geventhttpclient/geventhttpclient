@@ -471,6 +471,7 @@ def test_session_auth_end_to_end():
 from datetime import timedelta as _timedelta
 from http.cookiejar import CookieJar as _CookieJar
 
+from geventhttpclient import requests as _requests
 from geventhttpclient.useragent import BadStatusCode as _BadStatusCode
 from tests.common import wsgiserver as _wsgiserver_httpx
 
@@ -558,15 +559,34 @@ def test_session_keeps_the_given_cookiejar(client_class):
     assert {cookie.name for cookie in jar} == {"a", "b"}
 
 
-def test_raise_for_status_attaches_response_and_request():
-    with _wsgiserver_httpx(_shared_app), _Session() as session:
-        response = session.get(f"{_BASE_HTTPX}/notfound")
-    with pytest.raises(_BadStatusCode) as exc_info:
+def _status_app(environ, start_response):
+    status = {"/404": "404 Not Found", "/500": "500 Internal Server Error"}[environ["PATH_INFO"]]
+    start_response(status, [("Content-Type", "text/plain")])
+    return [b"error"]
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [(404, "404 Client Error: Not Found"), (500, "500 Server Error: Internal Server Error")],
+    ids=["404", "500"],
+)
+def test_raise_for_status_raises_http_error(code, message):
+    """The HTTPError of requests, with its message, response and request. It
+    is the BadStatusCode raise_for_status raised before, with its code."""
+    with _wsgiserver_httpx(_status_app), _Session() as session:
+        response = session.get(f"{_BASE_HTTPX}/{code}")
+    with pytest.raises(_requests.HTTPError) as raised:
         response.raise_for_status()
-    assert exc_info.value.code == 404
-    assert exc_info.value.response is response
-    assert exc_info.value.request is not None
-    assert exc_info.value.request.method == "GET"
+    error = raised.value
+    assert type(error) is _requests.HTTPError
+    assert all(
+        isinstance(error, base) for base in (_requests.RequestException, OSError, _BadStatusCode)
+    )
+    assert str(error) == f"{message} for url: {response.url}"
+    assert error.response is response
+    assert error.request is response.request
+    assert error.request.method == "GET"
+    assert (error.code, error.url) == (code, response.url)
 
 
 # ---------------------------------------------------------------------------
@@ -695,7 +715,6 @@ import gevent.event as _gevent_event
 import requests.exceptions as _requests_exceptions
 
 from geventhttpclient import errors as _errors
-from geventhttpclient import requests as _requests
 from tests.common import dead_port_url as _dead_port_url
 from tests.common import read_headers as _read_headers
 from tests.common import server as _server

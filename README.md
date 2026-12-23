@@ -110,10 +110,11 @@ names and bases: `RequestException` (an `OSError`, with `.request` and `.respons
 `ConnectionError`, `SSLError`, `Timeout`, `ConnectTimeout` (a `ConnectionError` and a `Timeout`),
 `ReadTimeout`, `TooManyRedirects`, `MissingSchema`, `InvalidSchema`, `InvalidURL`,
 `ChunkedEncodingError`, `ContentDecodingError`, `StreamConsumedError`, `UnrewindableBodyError` and
-`JSONDecodeError`. The error of the engine is the `__cause__`. A class for which the package has an
-exception of its own, like `ContentDecodingError` or `InvalidURL`, derives from that one too. An
-invalid argument, like a header value with a line break, raises a `ValueError` or `TypeError` as
-it is, and there is no `ProxyError`: a failed proxy tunnel raises a `RuntimeError`.
+`JSONDecodeError`; `raise_for_status()` raises `HTTPError`, which is a `BadStatusCode` too. The
+error of the engine is the `__cause__`. A class for which the package has an exception of its own,
+like `ContentDecodingError` or `InvalidURL`, derives from that one too. An invalid argument, like a
+header value with a line break, raises a `ValueError` or `TypeError` as it is, and there is no
+`ProxyError`: a failed proxy tunnel raises a `RuntimeError`.
 
 ```python
 from geventhttpclient.requests import ConnectionError, Session, Timeout
