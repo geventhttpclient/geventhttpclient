@@ -40,6 +40,8 @@ __all__ = [
     "ReadTimeout",
     "RequestError",
     "Response",
+    "StreamConsumed",
+    "StreamError",
     "TimeoutException",
     "TooManyRedirects",
     "TransportError",
@@ -147,12 +149,26 @@ class TooManyRedirects(RequestError):
     """More redirects than ``max_redirects`` were followed."""
 
 
-class DecodingError(RequestError):
-    """The response body could not be decoded."""
+class DecodingError(RequestError, errors.ContentDecodingError):
+    """The response body could not be decoded from its content coding.
+
+    Like in httpx, the error of zlib or brotli is its __cause__. Unlike in
+    httpx, its request is not set, and it is a ValueError too.
+    """
 
 
 class InvalidURL(HTTPError):
     """The URL could not be parsed."""
+
+
+class StreamError(RuntimeError):
+    """A response body was used in a way that its stream does not allow."""
+
+
+class StreamConsumed(StreamError, errors.StreamConsumedError):
+    """The body was already read from the stream, by an iterator or by
+    ``.content``. Unlike httpx, ``.content`` after an iteration raises this
+    error, not ResponseNotRead."""
 
 
 # The errors of the engine that _translate turns into the httpx hierarchy. Any
@@ -215,6 +231,8 @@ class Response(RequestsResponse):
     an httpx-style ``raise_for_status``."""
 
     _num_bytes_downloaded = 0
+    stream_consumed_error = StreamConsumed
+    content_decoding_error = DecodingError
 
     @property
     def is_informational(self) -> bool:
@@ -272,16 +290,16 @@ class Response(RequestsResponse):
         return data
 
     def iter_bytes(self, chunk_size: int = 1) -> Iterator[bytes]:
-        """Iterate over the body in chunks of raw (still compressed) bytes,
-        or of the content once it was read.
-
-        httpx iterates *uncompressed* bytes here; we stream the payload as
-        received.
-        """
+        """Iterate over the body with its Content-Encoding undone, like httpx;
+        :meth:`iter_raw` iterates over the bytes as received."""
         return self._iter_content_bytes(chunk_size)
 
     def iter_raw(self, chunk_size: int = 1) -> Iterator[bytes]:
-        """Iterate over the raw received bytes, exactly as they arrived."""
+        """Iterate over the raw received bytes, exactly as they arrived.
+
+        Like in httpx, this raises StreamConsumed once the body was read from
+        the stream, also by ``.content``.
+        """
         return self._iter_received(max(int(chunk_size), 1))
 
     def iter_text(self, chunk_size: int = 1, encoding: str | None = None) -> Iterator[str]:

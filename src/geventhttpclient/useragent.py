@@ -9,6 +9,7 @@ import time
 import urllib.request
 import zlib
 from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import timedelta
 from http.cookiejar import CookieJar
 from types import TracebackType
@@ -25,6 +26,11 @@ from geventhttpclient.client import (
     is_idempotent,
 )
 from geventhttpclient.errors import BadStatusCode as BadStatusCode  # noqa: PLC0414
+from geventhttpclient.errors import (
+    ContentDecodingError,
+    StreamConsumedError,
+    _resolve_deprecated_name,
+)
 from geventhttpclient.errors import EmptyResponse as EmptyResponse  # noqa: PLC0414
 from geventhttpclient.errors import RequestError as RequestError  # noqa: PLC0414
 from geventhttpclient.errors import RetriesExceeded as RetriesExceeded  # noqa: PLC0414
@@ -32,7 +38,6 @@ from geventhttpclient.errors import UnrewoundBodyError as UnrewoundBodyError  # 
 from geventhttpclient.errors import (
     UnsupportedRedirectSchemeError as UnsupportedRedirectSchemeError,  # noqa: PLC0414
 )
-from geventhttpclient.errors import _resolve_deprecated_name
 from geventhttpclient.header import (
     Headers,
     HeadersDataType,
@@ -267,19 +272,16 @@ def _iter_slices(data: bytes, size: int) -> Iterator[bytes]:
         yield data[start : start + size]
 
 
-class _ContentDecoder:
-    """Undoes the Content-Encoding of a body chunk by chunk, RFC 9110 section
-    8.4.1: gzip, deflate, br or identity.
+class _CodingDecoder:
+    """Undoes one content coding of a body chunk by chunk, RFC 9110 section
+    8.4.1: gzip, deflate or br.
 
     A body without any bytes decodes to nothing, whatever its encoding: HEAD
     and 304 responses describe the encoding of a body which is not sent.
     """
 
     def __init__(self, content_encoding: str) -> None:
-        if content_encoding == "compress":
-            raise ValueError(f"Compression type not supported: {content_encoding}")
-        if content_encoding not in ("identity", "gzip", "deflate", "br"):
-            raise ValueError(f"Unknown content encoding: {content_encoding}")
+        self.content_encoding = content_encoding
         self._is_started = False
         # the bytes of a deflate body as long as it is undecided whether they
         # are raw deflate data or the zlib format
@@ -304,8 +306,7 @@ class _ContentDecoder:
         self._is_started = True
         if self._brotli is not None:
             return cast(bytes, self._brotli.process(data))
-        if self._zlib is None:
-            return data
+        assert self._zlib is not None
         if self._undecided_deflate is None:
             return self._zlib.decompress(data)
         self._undecided_deflate += data
@@ -329,12 +330,67 @@ class _ContentDecoder:
             if not self._brotli.is_finished():
                 raise brotli.error("incomplete or truncated stream")
             return b""
-        if self._zlib is None:
-            return b""
+        assert self._zlib is not None
         rest = self._zlib.flush()
         if not self._zlib.eof:
             raise zlib.error("incomplete or truncated stream")
         return rest
+
+
+class _ContentDecoder:
+    """Undoes the content codings of a body chunk by chunk, in the reverse
+    order of their application, RFC 9110 section 8.4: gzip, deflate and br.
+
+    A body with any other coding, compress included, is passed through as
+    received, like requests and httpx do; its Content-Encoding header shows
+    that it was not decoded.
+    """
+
+    def __init__(
+        self, content_codings: list[str], decoding_error: type[ContentDecodingError]
+    ) -> None:
+        self._decoding_error = decoding_error
+        if all(coding in ("gzip", "deflate", "br") for coding in content_codings):
+            self._decoders = [_CodingDecoder(coding) for coding in reversed(content_codings)]
+        else:
+            # one unknown coding leaves the whole list undone: undoing only
+            # the known codings around it would give neither the received
+            # nor the original body
+            self._decoders = []
+
+    def decode(self, data: bytes) -> bytes:
+        """Return the decoded bytes of the next chunk of the body."""
+        for decoder in self._decoders:
+            with self._raising_decoding_error(decoder.content_encoding):
+                data = decoder.decode(data)
+        return data
+
+    def finish(self) -> bytes:
+        """Return the rest of the decoded body; raise if the body ended
+        before its encoded data did."""
+        rest = b""
+        for decoder in self._decoders:
+            with self._raising_decoding_error(decoder.content_encoding):
+                # the rest of the outer coding is data of the inner one
+                rest = decoder.decode(rest) + decoder.finish()
+        return rest
+
+    @contextmanager
+    def _raising_decoding_error(self, content_encoding: str) -> Iterator[None]:
+        """Raise decoding_error, naming the content coding, for an error of
+        zlib or brotli."""
+        try:
+            yield
+        except (zlib.error, brotli.error) as error:
+            raise self._decoding_error(
+                f"The body cannot be decoded from the {content_encoding} content coding: {error}"
+            ) from error
+
+
+_STREAM_CONSUMED_MESSAGE = (
+    "The body of this response was already streamed; "
+    "to iterate over it more than once, read .content before iterating"
+)
 
 
 class CompatResponse:
@@ -345,6 +401,7 @@ class CompatResponse:
         "_cached_raw_content",
         "_elapsed",
         "_history",
+        "_is_stream_consumed",
         "_request",
         "_response",
         "_sent_request",
@@ -359,6 +416,16 @@ class CompatResponse:
     _cached_raw_content: bytes
     _elapsed: float | None
     _history: list["CompatResponse"]
+    # set once an iterator or .content starts to read the body from the
+    # stream; iterators keep nothing of it, as a body may be large
+    _is_stream_consumed: bool
+
+    #: The error raised when the body is read from the stream once more; a
+    #: surface raises the one of the library it stands in for.
+    stream_consumed_error: ClassVar[type[StreamConsumedError]] = StreamConsumedError
+    #: The error raised when the body cannot be decoded from its content
+    #: coding; a surface raises the one of the library it stands in for.
+    content_decoding_error: ClassVar[type[ContentDecodingError]] = ContentDecodingError
 
     def __init__(
         self,
@@ -372,6 +439,7 @@ class CompatResponse:
         self.headers = self._response._headers_index
         self._elapsed = None
         self._history = []
+        self._is_stream_consumed = False
 
     def __enter__(self) -> Self:
         return self
@@ -409,11 +477,15 @@ class CompatResponse:
         return self.headers
 
     def __iter__(self) -> Iterator[bytes]:
-        return self._iter_body(self._response.block_size)
+        """Iterate over the body with its Content-Encoding undone, block_size
+        bytes at a time."""
+        return self._iter_decoded(self._response.block_size)
 
     # read() and readline() are the only accesses to the body stream of the
-    # wrapped response; everything else goes through them, so subclasses can
-    # hook in there
+    # wrapped response; the iterators, .content and the hooks of subclasses,
+    # like num_bytes_downloaded of httpx, are built on them. They are the
+    # plain file-like stream: they return what is left of the body and never
+    # raise StreamConsumedError.
 
     def read(self, n: int | None = None) -> bytes:
         """Read n bytes from the response body"""
@@ -426,30 +498,29 @@ class CompatResponse:
     def release(self) -> None:
         return self._response.release()
 
+    def _consume_stream(self) -> None:
+        """Mark the body as read from the stream; raise stream_consumed_error
+        if it already was."""
+        if self._is_stream_consumed:
+            raise self.stream_consumed_error(_STREAM_CONSUMED_MESSAGE)
+        self._is_stream_consumed = True
+
     def _iter_received(self, chunk_size: int) -> Iterator[bytes]:
-        """Iterate over the rest of the body as received, in chunks of
-        chunk_size bytes."""
+        """Iterate over the body as received, in chunks of chunk_size bytes,
+        without keeping it."""
+        self._consume_stream()
         while chunk := self.read(chunk_size):
             yield chunk
 
-    def _iter_body(self, chunk_size: int) -> Iterator[bytes]:
-        """Iterate over the body in chunks of chunk_size bytes: the cached
-        content once it was read, else the body as received."""
-        try:
-            content = self._cached_content
-        except AttributeError:
-            yield from self._iter_received(chunk_size)
-        else:
-            yield from _iter_slices(content, chunk_size)
-
     def _iter_decoded(self, chunk_size: int) -> Iterator[bytes]:
-        """Iterate over the body with its Content-Encoding undone: the cached
-        content once it was read, else the body decoded from chunks of
-        chunk_size received bytes."""
+        """Iterate over the body with its Content-Encoding undone: slices of
+        chunk_size bytes of the cached content once it was read, else the body
+        decoded chunk by chunk from chunks of chunk_size received bytes,
+        without buffering it."""
         try:
             content = self._cached_content
         except AttributeError:
-            decoder = _ContentDecoder(self._get_content_encoding())
+            decoder = _ContentDecoder(self._get_content_codings(), self.content_decoding_error)
             for chunk in self._iter_received(chunk_size):
                 if decoded := decoder.decode(chunk):
                     yield decoded
@@ -462,46 +533,58 @@ class CompatResponse:
         """The rest of the body as received, still content-encoded.
 
         Read from the stream only once, so a body which fails to decode fails
-        again on the next attempt, instead of decoding to empty content.
+        again on the next attempt, instead of decoding to empty content. Once
+        an iterator has read the body from the stream, this raises
+        stream_consumed_error instead of returning what is left of it.
         """
         try:
             return self._cached_raw_content
         except AttributeError:
+            self._consume_stream()
             self._cached_raw_content = self.read()
             return self._cached_raw_content
 
-    def _decode_raw_content(self, content_encoding: str) -> bytes:
-        """Return the rest of the body with the content_encoding undone."""
-        decoder = _ContentDecoder(content_encoding)
+    def _decode_raw_content(self, content_codings: list[str]) -> bytes:
+        """Return the rest of the body with the content_codings undone."""
+        decoder = _ContentDecoder(content_codings, self.content_decoding_error)
         raw_content = self._read_raw_content()
         return decoder.decode(raw_content) + decoder.finish()
 
     def unzipped(self, gzip: bool = True, br: bool = False) -> bytes:
         if gzip:
-            return self._decode_raw_content("gzip")
+            return self._decode_raw_content(["gzip"])
         elif br:
-            return self._decode_raw_content("br")
+            return self._decode_raw_content(["br"])
         else:
-            return self._decode_raw_content("deflate")
+            return self._decode_raw_content(["deflate"])
 
     @property
     def content(self) -> bytes:
-        """Unzips if necessary and buffers the received body. Careful with large files!"""
+        """Unzips if necessary and buffers the received body. Careful with large files!
+
+        Read before any iteration, the content is kept and the iterators
+        serve it as often as they are called; after an iteration this raises
+        stream_consumed_error, as the iterators keep nothing of the body.
+        """
         try:
             return self._cached_content
         except AttributeError:
             self._cached_content = self._content()
             return self._cached_content
 
-    def _get_content_encoding(self) -> str:
-        """Return the Content-Encoding of the body, identity without one."""
-        try:
-            return self.headers.getlist("content-encoding")[0].lower()
-        except IndexError:
-            return "identity"
+    def _get_content_codings(self) -> list[str]:
+        """Return the content codings of the body in the order they were
+        applied, from all Content-Encoding header lines, without identity,
+        RFC 9110 section 8.4."""
+        return [
+            coding
+            for value in self.headers.getlist("content-encoding")
+            for coding in (item.strip().lower() for item in value.split(","))
+            if coding not in ("", "identity")
+        ]
 
     def _content(self) -> bytes:
-        ret = self._decode_raw_content(self._get_content_encoding())
+        ret = self._decode_raw_content(self._get_content_codings())
         self.release()
         # the decoded content supersedes the raw body
         del self._cached_raw_content
@@ -885,9 +968,9 @@ class UserAgent:
                 ret += payload + "\n\n"
         try:
             body = resp.content.decode(encoding, errors="replace")
-        except (ValueError, zlib.error, brotli.error) as e:
-            # broken or unknown content encoding; must not hide the error this
-            # text is collected for
+        except ContentDecodingError as e:
+            # a broken content coding must not hide the error this text is
+            # collected for
             body = f"{type(e).__name__}: {e}"
         ret += (
             "RESPONSE: "

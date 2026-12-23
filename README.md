@@ -315,6 +315,13 @@ root as well:
 - `RequestError`: raised by `UserAgent` and `Session`; carries the `url`
   - `RetriesExceeded`, `BadStatusCode`, `EmptyResponse`, `UnrewoundBodyError`,
     `UnsupportedRedirectSchemeError`
+- `ContentDecodingError` (a `ValueError`): the body of a response cannot be decoded from its gzip,
+  deflate or br content coding; `geventhttpclient.httpx` raises `httpx.DecodingError`. A body with
+  an unknown content coding is not decoded, and comes back as received
+- `StreamConsumedError` (a `RuntimeError`): an iterator already read the body of a response from
+  the stream, without keeping it; read `.content` before iterating to iterate more than once. The
+  requests-compatible `Session` raises a subclass that is a `TypeError` too, like in `requests`,
+  and `geventhttpclient.httpx` raises `httpx.StreamConsumed`
 
 `ConnectionError` is a deprecated alias of `RequestError`; it warns on use and is not part of
 `from geventhttpclient import *`, so it does not shadow the builtin `ConnectionError`.

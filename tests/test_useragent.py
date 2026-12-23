@@ -1,18 +1,17 @@
 import gzip
 import traceback
 import urllib.request
-import zlib
 from email.message import Message
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from io import BytesIO, StringIO
 from types import MappingProxyType
 
-import brotli
 import gevent.event
 import gevent.server
 import pytest
 
 from geventhttpclient.connectionpool import ConnectionPool
+from geventhttpclient.errors import ContentDecodingError
 from geventhttpclient.header import Headers
 from geventhttpclient.response import HTTPParseError
 from geventhttpclient.url import URL
@@ -844,12 +843,12 @@ def test_broken_content_encoding_never_becomes_empty_content(encoding):
 
     with wsgiserver(app):
         response = UserAgent().urlopen(LISTENER_URL, debug_stream=StringIO())
-    with pytest.raises((zlib.error, brotli.error)):
+    with pytest.raises(ContentDecodingError):
         _ = response.content
     # the stream is consumed, but neither that nor a second attempt turns the
     # broken body into empty content
     assert response.read() == b""
-    with pytest.raises((zlib.error, brotli.error)):
+    with pytest.raises(ContentDecodingError):
         _ = response.content
 
 
@@ -956,6 +955,21 @@ def test_download_retry_does_not_duplicate_resumed_data(tmp_path):
         agent.download(LISTENER_URL, path, chunk_size=2, resume=True)
     assert ranges == ["bytes=3-", "bytes=3-"]
     assert path.read_bytes() == b"0123456789"
+
+
+def test_download_writes_the_body_as_received(tmp_path):
+    """A resumed download continues the bytes as received, so they are not
+    decoded."""
+    body = gzip.compress(b"0123456789")
+
+    def app(env, start_response):
+        start_response("200 OK", [("Content-Encoding", "gzip")])
+        return [body]
+
+    path = tmp_path / "download.gz"
+    with wsgiserver(app), gevent.Timeout(3):
+        UserAgent().download(LISTENER_URL, path, chunk_size=4)
+    assert path.read_bytes() == body
 
 
 def test_download_raises_retries_exceeded(tmp_path):

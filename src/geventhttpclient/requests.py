@@ -4,9 +4,9 @@ import time
 from codecs import getincrementaldecoder as _getincrementaldecoder
 from collections.abc import Iterator
 from http.cookiejar import CookieJar
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
-from geventhttpclient import useragent
+from geventhttpclient import errors, useragent
 from geventhttpclient.auth import resolve_auth
 from geventhttpclient.errors import BadStatusCode
 from geventhttpclient.header import (
@@ -86,7 +86,21 @@ class RequestsRequest(useragent.CompatRequest):
         return self.payload
 
 
+class StreamConsumedError(errors.StreamConsumedError, TypeError):
+    """The body of a response was already read from the stream.
+
+    requests raises its StreamConsumedError, a TypeError, from a second
+    iter_content and a RuntimeError from ``.content`` after an iteration;
+    this error is both, so ``except TypeError`` and ``except RuntimeError``
+    written for requests catch it. Unlike the one of requests it is no
+    OSError, and it is also raised after a partial iteration, where requests
+    goes on with the rest of the stream.
+    """
+
+
 class RequestsResponse(useragent.CompatResponse):
+    stream_consumed_error: ClassVar[type[errors.StreamConsumedError]] = StreamConsumedError
+
     @property
     def request(self) -> useragent.CompatRequest | None:
         return self._request
@@ -196,18 +210,22 @@ class RequestsResponse(useragent.CompatResponse):
     ) -> Iterator[bytes | str]:
         """Iterate over the body in chunks of ``chunk_size`` bytes.
 
-        Once the content was read, the chunks are slices of it. Otherwise byte
-        chunks are the body as received, still content-encoded, unlike in
-        requests. With ``decode_unicode=True`` the Content-Encoding is undone
-        and the chunks are decoded with the charset of the Content-Type
-        header, falling back to utf-8.
+        The Content-Encoding is undone, like in requests: once the content
+        was read, the chunks are slices of it, otherwise they are decoded from
+        chunks of ``chunk_size`` received bytes and their size varies. With
+        ``decode_unicode=True`` the chunks are also decoded to str with the
+        charset of the Content-Type header, falling back to utf-8.
+
+        The body is read from the stream without being kept: a second
+        iteration and ``.content`` afterwards raise StreamConsumedError,
+        unless ``.content`` was read before.
         """
         if decode_unicode:
             return self._iter_content_decoded(chunk_size)
         return self._iter_content_bytes(chunk_size)
 
     def _iter_content_bytes(self, chunk_size: int) -> Iterator[bytes]:
-        return self._iter_body(max(int(chunk_size), 1))
+        return self._iter_decoded(max(int(chunk_size), 1))
 
     def _iter_content_decoded(self, chunk_size: int, encoding: str | None = None) -> Iterator[str]:
         """Decoded variant of ``iter_content``, with the charset ``encoding``

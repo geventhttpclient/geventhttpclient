@@ -11,7 +11,7 @@ import gevent
 import gevent.event
 import pytest
 
-from geventhttpclient import httpx
+from geventhttpclient import errors, httpx, requests
 from geventhttpclient.httpx import (
     Client,
     ConnectError,
@@ -21,6 +21,7 @@ from geventhttpclient.httpx import (
     ReadTimeout,
     TooManyRedirects,
 )
+from geventhttpclient.useragent import UserAgent
 from tests.common import LISTENER, read_headers, server, wsgiserver
 
 BASE = f"http://127.0.0.1:{LISTENER[1]}"
@@ -159,56 +160,173 @@ def _compress_raw_deflate(data):
     return compressor.compress(data) + compressor.flush()
 
 
-# the Content-Encoding header and the encoder of each kind of body
+def _compress_gzip_then_br(data):
+    return brotli.compress(gzip.compress(data))
+
+
+# the Content-Encoding header lines and the encoder of each kind of body
 _CONTENT_ENCODINGS = {
-    "identity": ("identity", lambda data: data),
-    "gzip": ("gzip", gzip.compress),
-    "deflate": ("deflate", zlib.compress),
-    "raw-deflate": ("deflate", _compress_raw_deflate),
-    "br": ("br", brotli.compress),
+    "identity": (["identity"], lambda data: data),
+    "gzip": (["gzip"], gzip.compress),
+    "deflate": (["deflate"], zlib.compress),
+    "raw-deflate": (["deflate"], _compress_raw_deflate),
+    "br": (["br"], brotli.compress),
+    "gzip-br-in-one-line": (["gzip, br"], _compress_gzip_then_br),
+    "gzip-br-in-two-lines": (["gzip", "br"], _compress_gzip_then_br),
+    "identity-gzip": (["identity, gzip"], gzip.compress),
+    # unknown codings are passed through as received
+    "compress": (["compress"], lambda data: data),
+    "unknown": (["x-unknown"], lambda data: data),
+    "gzip-unknown": (["gzip, x-unknown"], lambda data: data),
 }
 
 
 def _encoded_text_app(environ, start_response):
-    header, encode = _CONTENT_ENCODINGS[environ["PATH_INFO"].strip("/")]
+    header_lines, encode = _CONTENT_ENCODINGS[environ["PATH_INFO"].strip("/")]
     start_response(
-        "200 OK", [("Content-Type", "text/plain; charset=utf-8"), ("Content-Encoding", header)]
+        "200 OK",
+        [("Content-Type", "text/plain; charset=utf-8")]
+        + [("Content-Encoding", line) for line in header_lines],
     )
     return [encode(_TEXT.encode())]
 
 
 # each iterator, with what it yields joined into the text of the body
-_DECODED_ITERATORS = {
+_ITERATORS = {
+    "iter_content": lambda r: b"".join(r.iter_content(3)).decode(),
     "iter_content-decoded": lambda r: "".join(r.iter_content(3, decode_unicode=True)),
+    "iter_bytes": lambda r: b"".join(r.iter_bytes(3)).decode(),
     "iter_text": lambda r: "".join(r.iter_text(3)),
     "iter_lines": lambda r: "".join(line.decode() + "\n" for line in r.iter_lines(3)),
     "iter_lines-decoded": lambda r: "".join(
         line + "\n" for line in r.iter_lines(3, decode_unicode=True)
     ),
-}
-_BYTES_ITERATORS = {
-    "iter_content": lambda r: b"".join(r.iter_content(3)).decode(),
-    "iter_bytes": lambda r: b"".join(r.iter_bytes(3)).decode(),
     "iteration": lambda r: b"".join(r).decode(),
 }
-_ALL_ITERATORS = {**_DECODED_ITERATORS, **_BYTES_ITERATORS}
 
 
+@pytest.mark.parametrize("content_first", [False, True], ids=["streamed", "after-content"])
 @pytest.mark.parametrize("encoding", list(_CONTENT_ENCODINGS))
-@pytest.mark.parametrize("iterate", list(_DECODED_ITERATORS.values()), ids=list(_DECODED_ITERATORS))
-def test_decoded_iterators_undo_the_content_encoding(iterate, encoding):
+@pytest.mark.parametrize("iterate", list(_ITERATORS.values()), ids=list(_ITERATORS))
+def test_iterators_undo_the_content_encoding(iterate, encoding, content_first):
+    """The same decoded body, or the body as received for an unknown coding,
+    streamed chunk by chunk or served from the content, which lets the
+    iterators run more than once."""
     with wsgiserver(_encoded_text_app), Client() as client:
         response = client.get(f"{BASE}/{encoding}")
+        if content_first:
+            assert response.content == _TEXT.encode()
+            assert iterate(response) == _TEXT
         assert iterate(response) == _TEXT
 
 
-@pytest.mark.parametrize("encoding", ["identity", "gzip"])
-@pytest.mark.parametrize("iterate", list(_ALL_ITERATORS.values()), ids=list(_ALL_ITERATORS))
-def test_iterators_after_content_serve_the_content(iterate, encoding):
+# each iterator that reads the body from the stream, per surface, with the
+# error that surface raises when the stream was already consumed
+_STREAMING_ITERATORS = {
+    "requests-iter_content": (
+        requests.Session,
+        lambda r: r.iter_content(3),
+        requests.StreamConsumedError,
+    ),
+    "requests-iter_lines": (
+        requests.Session,
+        lambda r: r.iter_lines(3),
+        requests.StreamConsumedError,
+    ),
+    "httpx-iter_bytes": (Client, lambda r: r.iter_bytes(3), httpx.StreamConsumed),
+    "httpx-iter_text": (Client, lambda r: r.iter_text(3), httpx.StreamConsumed),
+    "httpx-iter_lines": (Client, lambda r: r.iter_lines(3), httpx.StreamConsumed),
+    "httpx-iter_raw": (Client, lambda r: r.iter_raw(3), httpx.StreamConsumed),
+    "useragent-iteration": (UserAgent, iter, errors.StreamConsumedError),
+}
+
+
+@pytest.mark.parametrize(
+    "read_again",
+    [lambda iterate, r: list(iterate(r)), lambda iterate, r: r.content],
+    ids=["second-iteration", "content"],
+)
+@pytest.mark.parametrize("iterate_first", [list, next], ids=["complete", "partial"])
+@pytest.mark.parametrize(
+    ("agent_type", "iterate", "error"),
+    list(_STREAMING_ITERATORS.values()),
+    ids=list(_STREAMING_ITERATORS),
+)
+def test_a_streamed_body_is_not_read_again(agent_type, iterate, error, iterate_first, read_again):
+    """An iterator reads the body from the stream without keeping it: a
+    second iterator and .content raise, also after a complete iteration,
+    which shows that the iteration cached nothing."""
+    with wsgiserver(_encoded_text_app), agent_type() as agent, gevent.Timeout(3):
+        response = agent.urlopen(f"{BASE}/identity")
+        iterate_first(iterate(response))
+        with pytest.raises(error, match="already streamed") as excinfo:
+            read_again(iterate, response)
+    assert type(excinfo.value) is error
+    assert isinstance(excinfo.value, errors.StreamConsumedError)
+
+
+def test_iter_raw_after_content_raises():
+    """The content is decoded, the bytes as received are gone."""
     with wsgiserver(_encoded_text_app), Client() as client:
-        response = client.get(f"{BASE}/{encoding}")
+        response = client.get(f"{BASE}/gzip")
         assert response.content == _TEXT.encode()
-        assert iterate(response) == _TEXT
+        with pytest.raises(httpx.StreamConsumed):
+            list(response.iter_raw())
+
+
+_ENCODERS = {"gzip": gzip.compress, "deflate": zlib.compress, "br": brotli.compress}
+# each way to damage an encoded body
+_DAMAGES = {
+    "garbled": lambda encoded: b"broken",
+    "truncated": lambda encoded: encoded[: len(encoded) // 2],
+}
+
+
+def _damaged_body_app(environ, start_response):
+    coding, damage = environ["PATH_INFO"].strip("/").split("/")
+    start_response(
+        "200 OK", [("Content-Type", "text/plain; charset=utf-8"), ("Content-Encoding", coding)]
+    )
+    return [_DAMAGES[damage](_ENCODERS[coding](_TEXT.encode() * 20))]
+
+
+# each access to the decoded body, per surface, with the error that surface
+# raises for a body that cannot be decoded
+_DECODING_ACCESSES = {
+    "useragent-content": (UserAgent, lambda r: r.content, errors.ContentDecodingError),
+    "useragent-iteration": (UserAgent, list, errors.ContentDecodingError),
+    "requests-content": (requests.Session, lambda r: r.content, errors.ContentDecodingError),
+    "requests-iter_content": (
+        requests.Session,
+        lambda r: list(r.iter_content(3)),
+        errors.ContentDecodingError,
+    ),
+    "httpx-content": (Client, lambda r: r.content, httpx.DecodingError),
+    "httpx-text": (Client, lambda r: r.text, httpx.DecodingError),
+    "httpx-json": (Client, lambda r: r.json(), httpx.DecodingError),
+    "httpx-iter_bytes": (Client, lambda r: list(r.iter_bytes(3)), httpx.DecodingError),
+    "httpx-iter_text": (Client, lambda r: list(r.iter_text(3)), httpx.DecodingError),
+    "httpx-iter_lines": (Client, lambda r: list(r.iter_lines(3)), httpx.DecodingError),
+}
+
+
+@pytest.mark.parametrize("damage", list(_DAMAGES))
+@pytest.mark.parametrize("coding", list(_ENCODERS))
+@pytest.mark.parametrize(
+    ("agent_type", "access", "error"),
+    list(_DECODING_ACCESSES.values()),
+    ids=list(_DECODING_ACCESSES),
+)
+def test_a_damaged_body_raises_a_decoding_error(agent_type, access, error, coding, damage):
+    """The error names the content coding and has the error of zlib or
+    brotli as its cause."""
+    with wsgiserver(_damaged_body_app), agent_type() as agent, gevent.Timeout(3):
+        response = agent.urlopen(f"{BASE}/{coding}/{damage}")
+        with pytest.raises(error, match=f"from the {coding} content coding") as excinfo:
+            access(response)
+    assert type(excinfo.value) is error
+    assert isinstance(excinfo.value, errors.ContentDecodingError)
+    assert isinstance(excinfo.value.__cause__, (zlib.error, brotli.error))
 
 
 _GZIPPED_LINES = gzip.compress(b"line1\r\nline2\r\n")

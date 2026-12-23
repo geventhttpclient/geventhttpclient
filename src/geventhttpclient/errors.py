@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 __all__ = [
     "BadStatusCode",
     "ConnectTimeoutError",
+    "ContentDecodingError",
     "EmptyResponse",
     "HTTPConnectionClosed",
     "HTTPParseError",
@@ -25,6 +26,7 @@ __all__ = [
     "InvalidURL",
     "RequestError",
     "RetriesExceeded",
+    "StreamConsumedError",
     "UnrewoundBodyError",
     "UnsupportedRedirectSchemeError",
 ]
@@ -45,6 +47,17 @@ class ConnectTimeoutError(TimeoutError):
 
 class InvalidURL(Exception):
     pass
+
+
+class ContentDecodingError(ValueError):
+    """The body of a response cannot be decoded from its gzip, deflate or br
+    content coding: the data is corrupt or ends too early. The error of zlib
+    or brotli is its __cause__."""
+
+
+class StreamConsumedError(RuntimeError):
+    """The body of a response was already read from the stream, by an
+    iterator or by ``.content``, and cannot be read from it again."""
 
 
 class RequestError(Exception):
