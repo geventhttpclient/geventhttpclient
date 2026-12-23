@@ -42,6 +42,7 @@ from tests.common import (
     read_headers,
     recording_app,
     server,
+    stop_server,
     wsgiserver,
 )
 
@@ -755,7 +756,7 @@ def test_list_header_value_reaches_the_wire_as_two_field_lines():
         resp = UserAgent().urlopen(LISTENER_URL, headers={"X-Multi": ["a", "b"]})
         assert resp.status_code == 200
     finally:
-        server.stop()
+        stop_server(server)
     head = received[0].decode("latin-1")
     assert "X-Multi: a\r\nX-Multi: b\r\n" in head
     assert "['a', 'b']" not in head

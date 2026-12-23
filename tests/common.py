@@ -26,6 +26,25 @@ LISTENER_URL = f"http://{TEST_HOST}:{TEST_PORT}/"
 HTTPBIN_HOST = "httpbingo.org"  # this might be exchanged with a self-hosted version
 
 
+def stop_server(server):
+    """Stop a gevent server and close the io watcher of its listener.
+
+    The libuv loop keeps one io watcher per socket handle until no gevent
+    watcher is attached to it, and hands it to the next socket with the same
+    handle. Watchers stay attached when a gevent socket is garbage collected
+    unclosed, and a server always leaves those of its listener. On Windows the
+    handle of the next listener is mostly the same, and a late completion of
+    the poll on the closed listener then stops the poll of the next one, which
+    never accepts. Closing the io watcher gives the next listener its own.
+    """
+    listener_fd = server.socket.fileno()
+    server.stop()
+    # only the libuv loop keeps io watchers per handle
+    io_watchers = getattr(server.loop, "_io_watchers", None)
+    if io_watchers is not None and listener_fd in io_watchers:
+        io_watchers[listener_fd].close_all()
+
+
 @contextmanager
 def server(handler):
     exception_queue = gevent.queue.Queue()
@@ -43,10 +62,7 @@ def server(handler):
         yield
         _raise_stored_exception(exception_queue)
     finally:
-        server.stop()
-        # libuv on Windows needs a loop tick to retire the accept watcher, otherwise
-        # the next server on this port never accepts.
-        gevent.sleep(0.001)
+        stop_server(server)
         _raise_stored_exception(exception_queue)
 
 
@@ -67,8 +83,7 @@ def wsgiserver(handler):
         yield
         _raise_stored_exception(exception_queue)
     finally:
-        server.stop()
-        gevent.sleep(0.001)
+        stop_server(server)
         _raise_stored_exception(exception_queue)
 
 
