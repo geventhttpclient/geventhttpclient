@@ -8,6 +8,7 @@ import of geventhttpclient.httplib2.
 
 import time
 
+import gevent
 import gevent.pool
 import pytest
 
@@ -131,3 +132,24 @@ def test_configuration_boundary_of_the_pool():
     client = httplib2.Http(concurrency=2)
     assert not hasattr(client, "add_credentials")
     assert not hasattr(client, "follow_redirects")
+
+
+def test_failed_requests_give_the_client_back_to_the_pool():
+    client = httplib2.Http(concurrency=2)
+    # nobody listens: more failures than pooled clients
+    for _ in range(3):
+        with gevent.Timeout(5), pytest.raises(ConnectionRefusedError):
+            client.request(LISTENER_URL + "refused")
+
+
+def test_close_keeps_the_client_usable():
+    with wsgiserver(echo_handler):
+        client = httplib2.Http(concurrency=2)
+        assert_same_result("/before", *client.request(LISTENER_URL + "before"))
+        with gevent.Timeout(5):
+            client.close()
+        pooled = list(client.pool.queue.queue)
+        assert len(pooled) == 2
+        assert all(not pooled_client.connections for pooled_client in pooled)
+        with gevent.Timeout(5):
+            assert_same_result("/after", *client.request(LISTENER_URL + "after"))
