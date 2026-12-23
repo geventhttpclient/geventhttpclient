@@ -5,6 +5,7 @@ import gzip
 import socket
 from datetime import timedelta
 
+import gevent
 import gevent.event
 import pytest
 
@@ -198,6 +199,29 @@ def test_stream_context_closes_response():
         with client.stream("GET", f"{BASE}/target") as response:
             assert response.status_code == 200
         assert response._response._sock is None
+
+
+def _read_with_get(url):
+    return httpx.get(url).content
+
+
+def _read_with_stream(url):
+    with httpx.stream("GET", url) as response:
+        return response.content
+
+
+@pytest.mark.parametrize("read", [_read_with_get, _read_with_stream], ids=["get", "stream"])
+def test_module_functions_share_no_cookies(read):
+    """Every call of the module level functions has a client of its own, like
+    in httpx: a cookie set on one call is not sent on the next."""
+
+    def cookie_app(environ, start_response):
+        start_response("200 OK", [("Set-Cookie", "s=1; Path=/")])
+        return [environ.get("HTTP_COOKIE", "").encode()]
+
+    with wsgiserver(cookie_app), gevent.Timeout(3):
+        read(BASE)
+        assert read(BASE) == b""
 
 
 def test_per_request_options_not_supported():
