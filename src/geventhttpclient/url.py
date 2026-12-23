@@ -62,7 +62,9 @@ class URL:
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, type(self)):
-            other = type(self)(other)  # type: ignore[arg-type]
+            if not isinstance(other, (str, urlparse.ParseResult)):
+                return NotImplemented
+            other = type(self)(other)
         return self._parsed == other._parsed
 
     # Each part of the URL is exposed as its own property. A single
