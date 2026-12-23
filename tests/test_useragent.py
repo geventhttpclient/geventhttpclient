@@ -1,18 +1,17 @@
 import gzip
 import traceback
 import urllib.request
-import zlib
 from email.message import Message
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from io import BytesIO, StringIO
 from types import MappingProxyType
 
-import brotli
 import gevent.event
 import gevent.server
 import pytest
 
 from geventhttpclient.connectionpool import ConnectionPool
+from geventhttpclient.errors import ContentDecodingError
 from geventhttpclient.header import Headers
 from geventhttpclient.response import HTTPParseError
 from geventhttpclient.url import URL
@@ -844,12 +843,12 @@ def test_broken_content_encoding_never_becomes_empty_content(encoding):
 
     with wsgiserver(app):
         response = UserAgent().urlopen(LISTENER_URL, debug_stream=StringIO())
-    with pytest.raises((zlib.error, brotli.error)):
+    with pytest.raises(ContentDecodingError):
         _ = response.content
     # the stream is consumed, but neither that nor a second attempt turns the
     # broken body into empty content
     assert response.read() == b""
-    with pytest.raises((zlib.error, brotli.error)):
+    with pytest.raises(ContentDecodingError):
         _ = response.content
 
 

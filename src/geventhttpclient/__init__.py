@@ -14,6 +14,7 @@ from geventhttpclient.client import HTTPClient
 from geventhttpclient.errors import (
     BadStatusCode,
     ConnectTimeoutError,
+    ContentDecodingError,
     EmptyResponse,
     HTTPConnectionClosed,
     HTTPParseError,
@@ -35,6 +36,7 @@ __all__ = [
     "BadStatusCode",
     "BasicAuth",
     "ConnectTimeoutError",
+    "ContentDecodingError",
     "EmptyResponse",
     "HTTPClient",
     "HTTPConnectionClosed",

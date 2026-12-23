@@ -9,6 +9,7 @@ import time
 import urllib.request
 import zlib
 from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import timedelta
 from http.cookiejar import CookieJar
 from types import TracebackType
@@ -25,10 +26,14 @@ from geventhttpclient.client import (
     is_idempotent,
 )
 from geventhttpclient.errors import BadStatusCode as BadStatusCode  # noqa: PLC0414
+from geventhttpclient.errors import (
+    ContentDecodingError,
+    StreamConsumedError,
+    _resolve_deprecated_name,
+)
 from geventhttpclient.errors import EmptyResponse as EmptyResponse  # noqa: PLC0414
 from geventhttpclient.errors import RequestError as RequestError  # noqa: PLC0414
 from geventhttpclient.errors import RetriesExceeded as RetriesExceeded  # noqa: PLC0414
-from geventhttpclient.errors import StreamConsumedError, _resolve_deprecated_name
 from geventhttpclient.errors import UnrewoundBodyError as UnrewoundBodyError  # noqa: PLC0414
 from geventhttpclient.errors import (
     UnsupportedRedirectSchemeError as UnsupportedRedirectSchemeError,  # noqa: PLC0414
@@ -276,6 +281,7 @@ class _CodingDecoder:
     """
 
     def __init__(self, content_encoding: str) -> None:
+        self.content_encoding = content_encoding
         self._is_started = False
         # the bytes of a deflate body as long as it is undecided whether they
         # are raw deflate data or the zlib format
@@ -340,7 +346,10 @@ class _ContentDecoder:
     that it was not decoded.
     """
 
-    def __init__(self, content_codings: list[str]) -> None:
+    def __init__(
+        self, content_codings: list[str], decoding_error: type[ContentDecodingError]
+    ) -> None:
+        self._decoding_error = decoding_error
         if all(coding in ("gzip", "deflate", "br") for coding in content_codings):
             self._decoders = [_CodingDecoder(coding) for coding in reversed(content_codings)]
         else:
@@ -352,7 +361,8 @@ class _ContentDecoder:
     def decode(self, data: bytes) -> bytes:
         """Return the decoded bytes of the next chunk of the body."""
         for decoder in self._decoders:
-            data = decoder.decode(data)
+            with self._raising_decoding_error(decoder.content_encoding):
+                data = decoder.decode(data)
         return data
 
     def finish(self) -> bytes:
@@ -360,9 +370,21 @@ class _ContentDecoder:
         before its encoded data did."""
         rest = b""
         for decoder in self._decoders:
-            # the rest of the outer coding is data of the inner one
-            rest = decoder.decode(rest) + decoder.finish()
+            with self._raising_decoding_error(decoder.content_encoding):
+                # the rest of the outer coding is data of the inner one
+                rest = decoder.decode(rest) + decoder.finish()
         return rest
+
+    @contextmanager
+    def _raising_decoding_error(self, content_encoding: str) -> Iterator[None]:
+        """Raise decoding_error, naming the content coding, for an error of
+        zlib or brotli."""
+        try:
+            yield
+        except (zlib.error, brotli.error) as error:
+            raise self._decoding_error(
+                f"The body cannot be decoded from the {content_encoding} content coding: {error}"
+            ) from error
 
 
 _STREAM_CONSUMED_MESSAGE = (
@@ -401,6 +423,9 @@ class CompatResponse:
     #: The error raised when the body is read from the stream once more; a
     #: surface raises the one of the library it stands in for.
     stream_consumed_error: ClassVar[type[StreamConsumedError]] = StreamConsumedError
+    #: The error raised when the body cannot be decoded from its content
+    #: coding; a surface raises the one of the library it stands in for.
+    content_decoding_error: ClassVar[type[ContentDecodingError]] = ContentDecodingError
 
     def __init__(
         self,
@@ -495,7 +520,7 @@ class CompatResponse:
         try:
             content = self._cached_content
         except AttributeError:
-            decoder = _ContentDecoder(self._get_content_codings())
+            decoder = _ContentDecoder(self._get_content_codings(), self.content_decoding_error)
             for chunk in self._iter_received(chunk_size):
                 if decoded := decoder.decode(chunk):
                     yield decoded
@@ -521,7 +546,7 @@ class CompatResponse:
 
     def _decode_raw_content(self, content_codings: list[str]) -> bytes:
         """Return the rest of the body with the content_codings undone."""
-        decoder = _ContentDecoder(content_codings)
+        decoder = _ContentDecoder(content_codings, self.content_decoding_error)
         raw_content = self._read_raw_content()
         return decoder.decode(raw_content) + decoder.finish()
 
@@ -943,9 +968,9 @@ class UserAgent:
                 ret += payload + "\n\n"
         try:
             body = resp.content.decode(encoding, errors="replace")
-        except (ValueError, zlib.error, brotli.error) as e:
-            # broken or unknown content encoding; must not hide the error this
-            # text is collected for
+        except ContentDecodingError as e:
+            # a broken content coding must not hide the error this text is
+            # collected for
             body = f"{type(e).__name__}: {e}"
         ret += (
             "RESPONSE: "

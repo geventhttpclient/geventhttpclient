@@ -149,8 +149,12 @@ class TooManyRedirects(RequestError):
     """More redirects than ``max_redirects`` were followed."""
 
 
-class DecodingError(RequestError):
-    """The response body could not be decoded."""
+class DecodingError(RequestError, errors.ContentDecodingError):
+    """The response body could not be decoded from its content coding.
+
+    Like in httpx, the error of zlib or brotli is its __cause__. Unlike in
+    httpx, its request is not set, and it is a ValueError too.
+    """
 
 
 class InvalidURL(HTTPError):
@@ -228,6 +232,7 @@ class Response(RequestsResponse):
 
     _num_bytes_downloaded = 0
     stream_consumed_error = StreamConsumed
+    content_decoding_error = DecodingError
 
     @property
     def is_informational(self) -> bool:

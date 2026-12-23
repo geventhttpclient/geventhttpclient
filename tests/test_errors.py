@@ -23,6 +23,7 @@ ERRORS = [
     ("UnrewoundBodyError", "useragent", (errors.RequestError,)),
     ("UnsupportedRedirectSchemeError", "useragent", (errors.RequestError,)),
     ("StreamConsumedError", "errors", (RuntimeError,)),
+    ("ContentDecodingError", "errors", (ValueError,)),
 ]
 
 

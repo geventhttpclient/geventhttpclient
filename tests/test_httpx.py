@@ -274,6 +274,61 @@ def test_iter_raw_after_content_raises():
             list(response.iter_raw())
 
 
+_ENCODERS = {"gzip": gzip.compress, "deflate": zlib.compress, "br": brotli.compress}
+# each way to damage an encoded body
+_DAMAGES = {
+    "garbled": lambda encoded: b"broken",
+    "truncated": lambda encoded: encoded[: len(encoded) // 2],
+}
+
+
+def _damaged_body_app(environ, start_response):
+    coding, damage = environ["PATH_INFO"].strip("/").split("/")
+    start_response(
+        "200 OK", [("Content-Type", "text/plain; charset=utf-8"), ("Content-Encoding", coding)]
+    )
+    return [_DAMAGES[damage](_ENCODERS[coding](_TEXT.encode() * 20))]
+
+
+# each access to the decoded body, per surface, with the error that surface
+# raises for a body that cannot be decoded
+_DECODING_ACCESSES = {
+    "useragent-content": (UserAgent, lambda r: r.content, errors.ContentDecodingError),
+    "useragent-iteration": (UserAgent, list, errors.ContentDecodingError),
+    "requests-content": (requests.Session, lambda r: r.content, errors.ContentDecodingError),
+    "requests-iter_content": (
+        requests.Session,
+        lambda r: list(r.iter_content(3)),
+        errors.ContentDecodingError,
+    ),
+    "httpx-content": (Client, lambda r: r.content, httpx.DecodingError),
+    "httpx-text": (Client, lambda r: r.text, httpx.DecodingError),
+    "httpx-json": (Client, lambda r: r.json(), httpx.DecodingError),
+    "httpx-iter_bytes": (Client, lambda r: list(r.iter_bytes(3)), httpx.DecodingError),
+    "httpx-iter_text": (Client, lambda r: list(r.iter_text(3)), httpx.DecodingError),
+    "httpx-iter_lines": (Client, lambda r: list(r.iter_lines(3)), httpx.DecodingError),
+}
+
+
+@pytest.mark.parametrize("damage", list(_DAMAGES))
+@pytest.mark.parametrize("coding", list(_ENCODERS))
+@pytest.mark.parametrize(
+    ("agent_type", "access", "error"),
+    list(_DECODING_ACCESSES.values()),
+    ids=list(_DECODING_ACCESSES),
+)
+def test_a_damaged_body_raises_a_decoding_error(agent_type, access, error, coding, damage):
+    """The error names the content coding and has the error of zlib or
+    brotli as its cause."""
+    with wsgiserver(_damaged_body_app), agent_type() as agent, gevent.Timeout(3):
+        response = agent.urlopen(f"{BASE}/{coding}/{damage}")
+        with pytest.raises(error, match=f"from the {coding} content coding") as excinfo:
+            access(response)
+    assert type(excinfo.value) is error
+    assert isinstance(excinfo.value, errors.ContentDecodingError)
+    assert isinstance(excinfo.value.__cause__, (zlib.error, brotli.error))
+
+
 _GZIPPED_LINES = gzip.compress(b"line1\r\nline2\r\n")
 
 
