@@ -174,6 +174,10 @@ _CONTENT_ENCODINGS = {
     "gzip-br-in-one-line": (["gzip, br"], _compress_gzip_then_br),
     "gzip-br-in-two-lines": (["gzip", "br"], _compress_gzip_then_br),
     "identity-gzip": (["identity, gzip"], gzip.compress),
+    # unknown codings are passed through as received
+    "compress": (["compress"], lambda data: data),
+    "unknown": (["x-unknown"], lambda data: data),
+    "gzip-unknown": (["gzip, x-unknown"], lambda data: data),
 }
 
 
@@ -205,8 +209,9 @@ _ITERATORS = {
 @pytest.mark.parametrize("encoding", list(_CONTENT_ENCODINGS))
 @pytest.mark.parametrize("iterate", list(_ITERATORS.values()), ids=list(_ITERATORS))
 def test_iterators_undo_the_content_encoding(iterate, encoding, content_first):
-    """The same decoded body, streamed chunk by chunk or served from the
-    content, which lets the iterators run more than once."""
+    """The same decoded body, or the body as received for an unknown coding,
+    streamed chunk by chunk or served from the content, which lets the
+    iterators run more than once."""
     with wsgiserver(_encoded_text_app), Client() as client:
         response = client.get(f"{BASE}/{encoding}")
         if content_first:

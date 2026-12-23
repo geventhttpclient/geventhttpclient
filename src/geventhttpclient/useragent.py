@@ -334,15 +334,20 @@ class _CodingDecoder:
 class _ContentDecoder:
     """Undoes the content codings of a body chunk by chunk, in the reverse
     order of their application, RFC 9110 section 8.4: gzip, deflate and br.
+
+    A body with any other coding, compress included, is passed through as
+    received, like requests and httpx do; its Content-Encoding header shows
+    that it was not decoded.
     """
 
     def __init__(self, content_codings: list[str]) -> None:
-        for coding in content_codings:
-            if coding == "compress":
-                raise ValueError(f"Compression type not supported: {coding}")
-            if coding not in ("gzip", "deflate", "br"):
-                raise ValueError(f"Unknown content encoding: {coding}")
-        self._decoders = [_CodingDecoder(coding) for coding in reversed(content_codings)]
+        if all(coding in ("gzip", "deflate", "br") for coding in content_codings):
+            self._decoders = [_CodingDecoder(coding) for coding in reversed(content_codings)]
+        else:
+            # one unknown coding leaves the whole list undone: undoing only
+            # the known codings around it would give neither the received
+            # nor the original body
+            self._decoders = []
 
     def decode(self, data: bytes) -> bytes:
         """Return the decoded bytes of the next chunk of the body."""
