@@ -48,11 +48,20 @@ class ClientPool:
     @contextmanager
     def get(self) -> Iterator[_HttpClientLike]:
         client = self.queue.get()
-        yield client
-        self.queue.put(client)
+        try:
+            yield client
+        finally:
+            # also after an error: a client which is not given back is lost
+            # for the pool, and once all are lost, get() blocks forever
+            self.queue.put(client)
 
     def close(self) -> None:
-        for client in self.queue:
+        # iterating over a gevent queue waits for further items
+        while True:
+            try:
+                client = self.queue.get_nowait()
+            except gevent.queue.Empty:
+                break
             client.close()
 
 

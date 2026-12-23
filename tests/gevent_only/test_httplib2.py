@@ -1,3 +1,4 @@
+import gevent
 import gevent.pool
 import pytest
 
@@ -29,3 +30,34 @@ def test_request_parallel():
             for e in errors:
                 print(e)
             raise errors[0]
+
+
+class _FakeClient:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+    def request(self, *args, **kw):
+        raise ConnectionRefusedError("nobody listens")
+
+
+def test_client_pool_gets_clients_back_after_errors():
+    pool = httplib2.ClientPool(_FakeClient, concurrency=2)
+    for _ in range(3):
+        with gevent.Timeout(1), pytest.raises(ConnectionRefusedError), pool.get() as client:
+            client.request("http://127.0.0.1/")
+
+
+def test_client_pool_close_closes_all_clients():
+    clients = []
+
+    def factory():
+        clients.append(_FakeClient())
+        return clients[-1]
+
+    pool = httplib2.ClientPool(factory, concurrency=2)
+    with gevent.Timeout(1):
+        pool.close()
+    assert [client.closed for client in clients] == [True, True]
