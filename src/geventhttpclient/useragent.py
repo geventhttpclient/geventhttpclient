@@ -28,11 +28,11 @@ from geventhttpclient.errors import BadStatusCode as BadStatusCode  # noqa: PLC0
 from geventhttpclient.errors import EmptyResponse as EmptyResponse  # noqa: PLC0414
 from geventhttpclient.errors import RequestError as RequestError  # noqa: PLC0414
 from geventhttpclient.errors import RetriesExceeded as RetriesExceeded  # noqa: PLC0414
+from geventhttpclient.errors import StreamConsumedError, _resolve_deprecated_name
 from geventhttpclient.errors import UnrewoundBodyError as UnrewoundBodyError  # noqa: PLC0414
 from geventhttpclient.errors import (
     UnsupportedRedirectSchemeError as UnsupportedRedirectSchemeError,  # noqa: PLC0414
 )
-from geventhttpclient.errors import _resolve_deprecated_name
 from geventhttpclient.header import (
     Headers,
     HeadersDataType,
@@ -337,6 +337,12 @@ class _ContentDecoder:
         return rest
 
 
+_STREAM_CONSUMED_MESSAGE = (
+    "The body of this response was already streamed; "
+    "to iterate over it more than once, read .content before iterating"
+)
+
+
 class CompatResponse:
     """Adapter for urllib3-style responses."""
 
@@ -345,6 +351,7 @@ class CompatResponse:
         "_cached_raw_content",
         "_elapsed",
         "_history",
+        "_is_stream_consumed",
         "_request",
         "_response",
         "_sent_request",
@@ -359,6 +366,13 @@ class CompatResponse:
     _cached_raw_content: bytes
     _elapsed: float | None
     _history: list["CompatResponse"]
+    # set once an iterator or .content starts to read the body from the
+    # stream; iterators keep nothing of it, as a body may be large
+    _is_stream_consumed: bool
+
+    #: The error raised when the body is read from the stream once more; a
+    #: surface raises the one of the library it stands in for.
+    stream_consumed_error: ClassVar[type[StreamConsumedError]] = StreamConsumedError
 
     def __init__(
         self,
@@ -372,6 +386,7 @@ class CompatResponse:
         self.headers = self._response._headers_index
         self._elapsed = None
         self._history = []
+        self._is_stream_consumed = False
 
     def __enter__(self) -> Self:
         return self
@@ -412,8 +427,10 @@ class CompatResponse:
         return self._iter_body(self._response.block_size)
 
     # read() and readline() are the only accesses to the body stream of the
-    # wrapped response; everything else goes through them, so subclasses can
-    # hook in there
+    # wrapped response; the iterators, .content and the hooks of subclasses,
+    # like num_bytes_downloaded of httpx, are built on them. They are the
+    # plain file-like stream: they return what is left of the body and never
+    # raise StreamConsumedError.
 
     def read(self, n: int | None = None) -> bytes:
         """Read n bytes from the response body"""
@@ -426,9 +443,17 @@ class CompatResponse:
     def release(self) -> None:
         return self._response.release()
 
+    def _consume_stream(self) -> None:
+        """Mark the body as read from the stream; raise stream_consumed_error
+        if it already was."""
+        if self._is_stream_consumed:
+            raise self.stream_consumed_error(_STREAM_CONSUMED_MESSAGE)
+        self._is_stream_consumed = True
+
     def _iter_received(self, chunk_size: int) -> Iterator[bytes]:
-        """Iterate over the rest of the body as received, in chunks of
-        chunk_size bytes."""
+        """Iterate over the body as received, in chunks of chunk_size bytes,
+        without keeping it."""
+        self._consume_stream()
         while chunk := self.read(chunk_size):
             yield chunk
 
@@ -462,11 +487,14 @@ class CompatResponse:
         """The rest of the body as received, still content-encoded.
 
         Read from the stream only once, so a body which fails to decode fails
-        again on the next attempt, instead of decoding to empty content.
+        again on the next attempt, instead of decoding to empty content. Once
+        an iterator has read the body from the stream, this raises
+        stream_consumed_error instead of returning what is left of it.
         """
         try:
             return self._cached_raw_content
         except AttributeError:
+            self._consume_stream()
             self._cached_raw_content = self.read()
             return self._cached_raw_content
 
@@ -486,7 +514,12 @@ class CompatResponse:
 
     @property
     def content(self) -> bytes:
-        """Unzips if necessary and buffers the received body. Careful with large files!"""
+        """Unzips if necessary and buffers the received body. Careful with large files!
+
+        Read before any iteration, the content is kept and the iterators
+        serve it as often as they are called; after an iteration this raises
+        stream_consumed_error, as the iterators keep nothing of the body.
+        """
         try:
             return self._cached_content
         except AttributeError:

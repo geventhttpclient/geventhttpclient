@@ -40,6 +40,8 @@ __all__ = [
     "ReadTimeout",
     "RequestError",
     "Response",
+    "StreamConsumed",
+    "StreamError",
     "TimeoutException",
     "TooManyRedirects",
     "TransportError",
@@ -155,6 +157,16 @@ class InvalidURL(HTTPError):
     """The URL could not be parsed."""
 
 
+class StreamError(RuntimeError):
+    """A response body was used in a way that its stream does not allow."""
+
+
+class StreamConsumed(StreamError, errors.StreamConsumedError):
+    """The body was already read from the stream, by an iterator or by
+    ``.content``. Unlike httpx, ``.content`` after an iteration raises this
+    error, not ResponseNotRead."""
+
+
 # The errors of the engine that _translate turns into the httpx hierarchy. Any
 # other error, like a ValueError for a header value or the gevent.Timeout of
 # the caller, is raised as it is. errors.RequestError is the base class of the
@@ -215,6 +227,7 @@ class Response(RequestsResponse):
     an httpx-style ``raise_for_status``."""
 
     _num_bytes_downloaded = 0
+    stream_consumed_error = StreamConsumed
 
     @property
     def is_informational(self) -> bool:
@@ -281,7 +294,11 @@ class Response(RequestsResponse):
         return self._iter_content_bytes(chunk_size)
 
     def iter_raw(self, chunk_size: int = 1) -> Iterator[bytes]:
-        """Iterate over the raw received bytes, exactly as they arrived."""
+        """Iterate over the raw received bytes, exactly as they arrived.
+
+        Like in httpx, this raises StreamConsumed once the body was read from
+        the stream, also by ``.content``.
+        """
         return self._iter_received(max(int(chunk_size), 1))
 
     def iter_text(self, chunk_size: int = 1, encoding: str | None = None) -> Iterator[str]:

@@ -4,9 +4,9 @@ import time
 from codecs import getincrementaldecoder as _getincrementaldecoder
 from collections.abc import Iterator
 from http.cookiejar import CookieJar
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
-from geventhttpclient import useragent
+from geventhttpclient import errors, useragent
 from geventhttpclient.auth import resolve_auth
 from geventhttpclient.errors import BadStatusCode
 from geventhttpclient.header import (
@@ -86,7 +86,21 @@ class RequestsRequest(useragent.CompatRequest):
         return self.payload
 
 
+class StreamConsumedError(errors.StreamConsumedError, TypeError):
+    """The body of a response was already read from the stream.
+
+    requests raises its StreamConsumedError, a TypeError, from a second
+    iter_content and a RuntimeError from ``.content`` after an iteration;
+    this error is both, so ``except TypeError`` and ``except RuntimeError``
+    written for requests catch it. Unlike the one of requests it is no
+    OSError, and it is also raised after a partial iteration, where requests
+    goes on with the rest of the stream.
+    """
+
+
 class RequestsResponse(useragent.CompatResponse):
+    stream_consumed_error: ClassVar[type[errors.StreamConsumedError]] = StreamConsumedError
+
     @property
     def request(self) -> useragent.CompatRequest | None:
         return self._request
@@ -201,6 +215,10 @@ class RequestsResponse(useragent.CompatResponse):
         requests. With ``decode_unicode=True`` the Content-Encoding is undone
         and the chunks are decoded with the charset of the Content-Type
         header, falling back to utf-8.
+
+        The body is read from the stream without being kept: a second
+        iteration and ``.content`` afterwards raise StreamConsumedError,
+        unless ``.content`` was read before.
         """
         if decode_unicode:
             return self._iter_content_decoded(chunk_size)

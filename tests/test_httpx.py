@@ -11,7 +11,7 @@ import gevent
 import gevent.event
 import pytest
 
-from geventhttpclient import httpx
+from geventhttpclient import errors, httpx, requests
 from geventhttpclient.httpx import (
     Client,
     ConnectError,
@@ -21,6 +21,7 @@ from geventhttpclient.httpx import (
     ReadTimeout,
     TooManyRedirects,
 )
+from geventhttpclient.useragent import UserAgent
 from tests.common import LISTENER, read_headers, server, wsgiserver
 
 BASE = f"http://127.0.0.1:{LISTENER[1]}"
@@ -209,6 +210,61 @@ def test_iterators_after_content_serve_the_content(iterate, encoding):
         response = client.get(f"{BASE}/{encoding}")
         assert response.content == _TEXT.encode()
         assert iterate(response) == _TEXT
+        assert iterate(response) == _TEXT
+
+
+# each iterator that reads the body from the stream, per surface, with the
+# error that surface raises when the stream was already consumed
+_STREAMING_ITERATORS = {
+    "requests-iter_content": (
+        requests.Session,
+        lambda r: r.iter_content(3),
+        requests.StreamConsumedError,
+    ),
+    "requests-iter_lines": (
+        requests.Session,
+        lambda r: r.iter_lines(3),
+        requests.StreamConsumedError,
+    ),
+    "httpx-iter_bytes": (Client, lambda r: r.iter_bytes(3), httpx.StreamConsumed),
+    "httpx-iter_text": (Client, lambda r: r.iter_text(3), httpx.StreamConsumed),
+    "httpx-iter_lines": (Client, lambda r: r.iter_lines(3), httpx.StreamConsumed),
+    "httpx-iter_raw": (Client, lambda r: r.iter_raw(3), httpx.StreamConsumed),
+    "useragent-iteration": (UserAgent, iter, errors.StreamConsumedError),
+}
+
+
+@pytest.mark.parametrize(
+    "read_again",
+    [lambda iterate, r: list(iterate(r)), lambda iterate, r: r.content],
+    ids=["second-iteration", "content"],
+)
+@pytest.mark.parametrize("iterate_first", [list, next], ids=["complete", "partial"])
+@pytest.mark.parametrize(
+    ("agent_type", "iterate", "error"),
+    list(_STREAMING_ITERATORS.values()),
+    ids=list(_STREAMING_ITERATORS),
+)
+def test_a_streamed_body_is_not_read_again(agent_type, iterate, error, iterate_first, read_again):
+    """An iterator reads the body from the stream without keeping it: a
+    second iterator and .content raise, also after a complete iteration,
+    which shows that the iteration cached nothing."""
+    with wsgiserver(_encoded_text_app), agent_type() as agent, gevent.Timeout(3):
+        response = agent.urlopen(f"{BASE}/identity")
+        iterate_first(iterate(response))
+        with pytest.raises(error, match="already streamed") as excinfo:
+            read_again(iterate, response)
+    assert type(excinfo.value) is error
+    assert isinstance(excinfo.value, errors.StreamConsumedError)
+
+
+def test_iter_raw_after_content_raises():
+    """The content is decoded, the bytes as received are gone."""
+    with wsgiserver(_encoded_text_app), Client() as client:
+        response = client.get(f"{BASE}/gzip")
+        assert response.content == _TEXT.encode()
+        with pytest.raises(httpx.StreamConsumed):
+            list(response.iter_raw())
 
 
 _GZIPPED_LINES = gzip.compress(b"line1\r\nline2\r\n")

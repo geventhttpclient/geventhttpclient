@@ -8,7 +8,8 @@ import pytest
 import geventhttpclient
 from geventhttpclient import errors
 
-# name, the module that defined or exported it before errors.py, its bases
+# name, the module that defined or exported it before errors.py (errors for a
+# new one), its bases
 ERRORS = [
     ("HTTPParseError", "response", (http.client.HTTPException,)),
     ("HTTPConnectionClosed", "response", (errors.HTTPParseError,)),
@@ -21,6 +22,7 @@ ERRORS = [
     ("EmptyResponse", "useragent", (errors.RequestError,)),
     ("UnrewoundBodyError", "useragent", (errors.RequestError,)),
     ("UnsupportedRedirectSchemeError", "useragent", (errors.RequestError,)),
+    ("StreamConsumedError", "errors", (RuntimeError,)),
 ]
 
 

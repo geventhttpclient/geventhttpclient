@@ -25,6 +25,7 @@ __all__ = [
     "InvalidURL",
     "RequestError",
     "RetriesExceeded",
+    "StreamConsumedError",
     "UnrewoundBodyError",
     "UnsupportedRedirectSchemeError",
 ]
@@ -45,6 +46,11 @@ class ConnectTimeoutError(TimeoutError):
 
 class InvalidURL(Exception):
     pass
+
+
+class StreamConsumedError(RuntimeError):
+    """The body of a response was already read from the stream, by an
+    iterator or by ``.content``, and cannot be read from it again."""
 
 
 class RequestError(Exception):
