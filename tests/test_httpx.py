@@ -537,7 +537,7 @@ def test_engine_errors_are_translated(method, make_url, client_kwargs, expected)
     assert type(raised.value) is expected
 
 
-def _get(client):
+def _get(client, head_read):
     return client.get(BASE)
 
 
@@ -555,14 +555,16 @@ _BODY_ACCESSES = {
 }
 
 
-def _post_unread_body(client):
+def _post_unread_body(client, head_read):
     # 64 MiB is more than the socket buffers of both sides take
     client.post(BASE, content=b"x" * (64 * 1024 * 1024))
 
 
 def _get_and_access_body(name):
-    def access(client):
-        _BODY_ACCESSES[name](client.get(BASE))
+    def access(client, head_read):
+        response = client.get(BASE)
+        head_read.set()
+        _BODY_ACCESSES[name](response)
 
     return access
 
@@ -625,14 +627,15 @@ def _get_and_access_body(name):
 )
 def test_answer_errors_are_translated(raw, after, access, expected, cause):
     """The error of the engine is the __cause__."""
-    handler, release = answering_handler(raw, after)
+    head_read = gevent.event.Event()
+    handler, release = answering_handler(raw, after, head_read)
     with (
         server(handler),
         Client(network_timeout=0.1, max_retries=0, follow_redirects=True) as client,
         gevent.Timeout(5),
     ):
         with pytest.raises(expected) as raised:
-            access(client)
+            access(client, head_read)
         release.set()
     error = raised.value
     assert type(error) is expected

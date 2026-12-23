@@ -328,11 +328,14 @@ def read_headers(sock):
     return data
 
 
-def answering_handler(raw, after="close"):
+def answering_handler(raw, after="close", head_read=None):
     """A server handler that answers every request with the raw response.
-    Then it closes the connection (``after="close"``), resets it
-    (``"reset"``) or keeps it open without sending more (``"stall"``) until
-    the returned event is set. Returns the handler and the event."""
+    Then it closes the connection (``after="close"``), keeps it open without
+    sending more (``"stall"``) until the returned event is set, or resets it
+    (``"reset"``) once the client set the head_read event. A reset discards
+    on some systems, like Windows, what the client has not read yet, so the
+    client sets head_read after it read the response head. Returns the
+    handler and the event."""
     release = gevent.event.Event()
 
     def handler(sock, addr):
@@ -341,6 +344,7 @@ def answering_handler(raw, after="close"):
         if after == "stall":
             release.wait(5)
         elif after == "reset":
+            head_read.wait(5)
             # a linger time of 0 makes close() send a RST instead of a FIN
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             sock.close()
