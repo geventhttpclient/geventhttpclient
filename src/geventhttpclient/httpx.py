@@ -538,6 +538,8 @@ class Client(Session):
                 json=None,
                 data=payload,
                 allow_redirects=bool(follow_redirects),
+                # the httpx surface decides about reading the body itself
+                stream=True,
             ),
         )
 
