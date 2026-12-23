@@ -24,6 +24,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, Self
 
 from geventhttpclient.header import Headers
+from geventhttpclient.response import HTTPSocketResponse
 
 if TYPE_CHECKING:
     # Typing only: the session module needs the optional ngh2 backend,
@@ -255,14 +256,21 @@ class HTTP2SocketResponseBridge:
     Lets :class:`CompatResponse` and the requests- and httpx-like
     responses built on it wrap the h2 response unchanged: it exposes
     what they use from an HTTP/1.1 response (``read``, ``readline``,
-    ``release``, ``length``, ``_headers_index``, ``get_code``,
-    ``version``, ``status_message``, ...).
+    ``release``, ``length``, ``block_size``, ``_body_started``,
+    ``_headers_index``, ``get_code``, ``version``, ``status_message``, ...).
 
     The underlying h2 stream auto-closes; ``release`` is a no-op.
     """
 
     #: HTTP/2 has no reason phrase (RFC 9113 §8.3.2).
     status_message = ""
+
+    #: Chunk size when iterating over the response, as for HTTP/1.1.
+    block_size = HTTPSocketResponse.DEFAULT_BLOCK_SIZE
+
+    #: The request body counts as started, so UserAgent sends it again only
+    #: if it can be rewound, as for an HTTP/1.1 response.
+    _body_started = True
 
     def __init__(self, response: HTTP2Response, sent_request: str = "") -> None:
         self._response = response

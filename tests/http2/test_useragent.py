@@ -64,6 +64,29 @@ def test_get_returns_json_body(_ua_server) -> None:
     assert body == {"hello": "http2", "method": "GET", "path": "/get"}
 
 
+def _read_all_lines(response) -> bytes:
+    lines = []
+    while line := response.readline():
+        lines.append(line)
+    return b"".join(lines)
+
+
+@pytest.mark.parametrize(
+    "consume",
+    [
+        lambda response: response.read(),
+        lambda response: response.content,
+        lambda response: b"".join(response),
+        _read_all_lines,
+    ],
+    ids=["read", "content", "iteration", "readline"],
+)
+def test_all_body_reads_work_on_http2(_ua_server, consume) -> None:
+    ua, port = _ua_server
+    r = ua.urlopen(f"https://127.0.0.1:{port}/get", method="GET")
+    assert consume(r) == b'{"hello":"http2","method":"GET","path":"/get"}'
+
+
 def test_response_headers_use_headers_multimap(_ua_server) -> None:
     ua, port = _ua_server
     r = ua.urlopen(f"https://127.0.0.1:{port}/get", method="GET")
