@@ -541,6 +541,27 @@ def _get(client):
     return client.get(BASE)
 
 
+_TRUNCATED_BODY = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"
+
+_BODY_ACCESSES = {
+    "read": lambda response: response.read(),
+    "content": lambda response: response.content,
+    "text": lambda response: response.text,
+    "json": lambda response: response.json(),
+    "iter-bytes": lambda response: list(response.iter_bytes()),
+    "iter-text": lambda response: list(response.iter_text()),
+    "iter-lines": lambda response: list(response.iter_lines()),
+    "iter-raw": lambda response: list(response.iter_raw()),
+}
+
+
+def _get_and_access_body(name):
+    def access(client):
+        _BODY_ACCESSES[name](client.get(BASE))
+
+    return access
+
+
 @pytest.mark.parametrize(
     ("raw", "after", "access", "expected", "cause"),
     [
@@ -566,8 +587,34 @@ def _get(client):
             httpx.RemoteProtocolError,
             errors.HTTPParseError,
         ),
+        *[
+            (
+                _TRUNCATED_BODY,
+                "close",
+                _get_and_access_body(name),
+                httpx.RemoteProtocolError,
+                errors.HTTPParseError,
+            )
+            for name in _BODY_ACCESSES
+        ],
+        (_TRUNCATED_BODY, "stall", _get_and_access_body("read"), ReadTimeout, TimeoutError),
+        (
+            _TRUNCATED_BODY,
+            "reset",
+            _get_and_access_body("read"),
+            httpx.ReadError,
+            ConnectionResetError,
+        ),
     ],
-    ids=["redirect-to-ftp", "bad-status-line", "closed-before-answer", "bad-chunk-size"],
+    ids=[
+        "redirect-to-ftp",
+        "bad-status-line",
+        "closed-before-answer",
+        "bad-chunk-size",
+        *[f"body-cut-off-{name}" for name in _BODY_ACCESSES],
+        "body-read-timeout",
+        "body-reset",
+    ],
 )
 def test_answer_errors_are_translated(raw, after, access, expected, cause):
     """The error of the engine is the __cause__."""
@@ -583,6 +630,8 @@ def test_answer_errors_are_translated(raw, after, access, expected, cause):
     error = raised.value
     assert type(error) is expected
     assert type(error.__cause__) is cause
+    # UserAgent attaches no request to the error of a refused redirect
+    assert (error.request is not None) is (cause is not errors.UnsupportedRedirectSchemeError)
 
 
 @pytest.mark.parametrize(

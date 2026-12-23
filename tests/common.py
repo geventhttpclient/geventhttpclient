@@ -1,4 +1,5 @@
 import socket
+import struct
 import sys
 from collections import Counter
 from contextlib import contextmanager
@@ -329,9 +330,9 @@ def read_headers(sock):
 
 def answering_handler(raw, after="close"):
     """A server handler that answers every request with the raw response.
-    Then it closes the connection (``after="close"``) or keeps it open
-    without sending more (``"stall"``) until the returned event is set.
-    Returns the handler and the event."""
+    Then it closes the connection (``after="close"``), resets it
+    (``"reset"``) or keeps it open without sending more (``"stall"``) until
+    the returned event is set. Returns the handler and the event."""
     release = gevent.event.Event()
 
     def handler(sock, addr):
@@ -339,6 +340,10 @@ def answering_handler(raw, after="close"):
         sock.sendall(raw)
         if after == "stall":
             release.wait(5)
+        elif after == "reset":
+            # a linger time of 0 makes close() send a RST instead of a FIN
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            sock.close()
 
     return handler, release
 

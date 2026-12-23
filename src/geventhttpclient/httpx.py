@@ -17,7 +17,7 @@ import socket
 import ssl
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 from urllib.parse import urljoin
 
 from geventhttpclient import errors
@@ -245,8 +245,14 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
 )
 
 
-def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError | InvalidURL:
-    """Wrap one of the engine's errors into the httpx-named hierarchy."""
+def _translate(
+    error: BaseException, request: CompatRequest | None, *, is_body_access: bool = False
+) -> HTTPError | InvalidURL:
+    """Wrap one of the engine's errors into the httpx-named hierarchy.
+
+    is_body_access tells that the error comes from reading the body of a
+    response; like in httpx, a broken connection is then a ReadError.
+    """
     if isinstance(error, HTTPError):
         if error._request is None:
             error._request = request
@@ -259,24 +265,35 @@ def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError
         original = getattr(error, "original", None)
         if original is not None:
             # the error of the last attempt says what went wrong
-            translated_original = _translate(original, request)
+            translated_original = _translate(original, request, is_body_access=is_body_access)
             translated_original.__cause__ = error
             return translated_original
-    for base, target in _TRANSLATIONS:
-        if isinstance(error, base):
-            translated = target(f"{type(error).__name__}: {error}", request=request)
-            _copy_proxy_error_fields(error, translated)
-            translated.__cause__ = error
-            return translated
-    if isinstance(error, errors.InvalidURL):
+    target = next((target for base, target in _TRANSLATIONS if isinstance(error, base)), None)
+    if target is None and isinstance(error, errors.InvalidURL):
         # like in httpx, an InvalidURL is no HTTPError and has no request
         invalid_url = InvalidURL(f"{type(error).__name__}: {error}")
         invalid_url.__cause__ = error
         return invalid_url
-    # OSError covers EPIPE, ECONNRESET and the like
-    translated = NetworkError(f"{type(error).__name__}: {error}", request=request)
+    if target is None:
+        # OSError covers EPIPE, ECONNRESET and the like
+        target = NetworkError
+    if is_body_access and target in (ConnectError, NetworkError):
+        target = ReadError
+    translated = target(f"{type(error).__name__}: {error}", request=request)
+    _copy_proxy_error_fields(error, translated)
     translated.__cause__ = error
     return translated
+
+
+def _raise_translated(
+    error: BaseException, request: CompatRequest | None, *, is_body_access: bool = False
+) -> NoReturn:
+    """Raise the httpx exception for one of the _ENGINE_ERRORS; request
+    defaults to the one the engine attached to the error."""
+    translated = _translate(error, request, is_body_access=is_body_access)
+    if isinstance(translated, HTTPError) and translated._request is None:
+        translated._request = getattr(error, "request", None)
+    raise translated from translated.__cause__
 
 
 # ---------------------------------------------------------------------------
@@ -293,8 +310,8 @@ class Response(RequestsResponse):
     content_decoding_error = DecodingError
 
     def _translating_errors(self) -> AbstractContextManager[None]:
-        """Raise the errors of a body access as they are; only the errors of
-        Client.request are translated into the httpx hierarchy."""
+        """Raise the errors of a body access as they are: read() and
+        readline(), which every body access goes through, translate them."""
         return nullcontext()
 
     @property
@@ -338,17 +355,23 @@ class Response(RequestsResponse):
     def num_bytes_downloaded(self) -> int:
         return self._num_bytes_downloaded
 
-    # every body access goes through read() or readline(), so counting there
-    # covers .content and all iterators, in received (still encoded) bytes
-    # like httpx
+    # every body access goes through read() or readline(), so counting and
+    # translating the errors there covers .content and all iterators; the
+    # count is in received (still encoded) bytes like httpx
 
     def read(self, n: int | None = None) -> bytes:
-        data = super().read(n)
+        try:
+            data = super().read(n)
+        except _ENGINE_ERRORS as error:
+            _raise_translated(error, self.request, is_body_access=True)
         self._num_bytes_downloaded += len(data)
         return data
 
     def readline(self) -> bytes:
-        data = super().readline()
+        try:
+            data = super().readline()
+        except _ENGINE_ERRORS as error:
+            _raise_translated(error, self.request, is_body_access=True)
         self._num_bytes_downloaded += len(data)
         return data
 
@@ -524,10 +547,7 @@ class Client(Session):
         try:
             yield
         except _ENGINE_ERRORS as error:
-            translated = _translate(error, None)
-            if isinstance(translated, HTTPError) and translated._request is None:
-                translated._request = getattr(error, "request", None)
-            raise translated from translated.__cause__
+            _raise_translated(error, None)
 
     @contextmanager
     def stream(self, method: str, url: str, **kw: Any) -> Iterator[Response]:

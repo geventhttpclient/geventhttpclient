@@ -154,6 +154,8 @@ and bases: `HTTPError`, `RequestError`, `TransportError`, `NetworkError` (`Conne
 the `__cause__`. Like in `httpx`, a URL without a scheme or with one other than `http` and `https`,
 also in a redirect, raises `UnsupportedProtocol`, and a URL that cannot be parsed `InvalidURL`. A
 failed TLS handshake raises `ConnectError`, a malformed or cut off response `RemoteProtocolError`.
+The body accesses, `read()`, `.content`, `.text`, `.json()` and the iterators, raise these
+exceptions too: a timeout `ReadTimeout`, a broken connection `ReadError`.
 
 ### http.client / httplib
 
