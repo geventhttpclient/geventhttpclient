@@ -1,3 +1,5 @@
+import urllib.parse as urlparse
+
 import pytest
 
 from geventhttpclient.url import URL
@@ -375,3 +377,24 @@ def test_empty_params_leave_the_query_alone(params):
 )
 def test_bytes_params(url, expected):
     assert str(URL(url, params=b"b=2")) == expected
+
+
+@pytest.mark.parametrize(
+    ("other", "expected"),
+    [
+        (URL("http://gevent.org/path?a=1"), True),
+        ("http://gevent.org/path?a=1", True),
+        (urlparse.urlparse("http://gevent.org/path?a=1"), True),
+        ("http://gevent.org/other", False),
+        (None, False),
+        (123, False),
+        (["http://gevent.org/path?a=1"], False),
+        ({"url": "http://gevent.org/path?a=1"}, False),
+        (object(), False),
+    ],
+    ids=["url", "str", "parse-result", "other-str", "none", "int", "list", "dict", "object"],
+)
+def test_eq(other, expected):
+    url = URL("http://gevent.org/path?a=1")
+    assert (url == other) is expected
+    assert (url != other) is (not expected)
