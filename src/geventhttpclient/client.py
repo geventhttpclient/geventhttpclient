@@ -497,7 +497,9 @@ class HTTPClient:
                 else:
                     sock.sendall(_request)
             except gevent.socket.error as e:
-                if e.errno not in (errno.ECONNRESET, errno.EPIPE):
+                # Windows reports a connection the server closed during the
+                # sending as ECONNABORTED (WSAECONNABORTED)
+                if e.errno not in (errno.ECONNRESET, errno.EPIPE, errno.ECONNABORTED):
                     self._connection_pool.release_socket(sock)
                     raise
                 # The connection broke while the request was being sent. The

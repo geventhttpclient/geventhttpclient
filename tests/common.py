@@ -121,7 +121,10 @@ def check_upload(body, headers=None, length=None):
 
 
 def assert_pool_slot_is_free(client):
-    """The only slot of the connection pool of the client is available."""
-    with gevent.Timeout(1):
-        sock = client._connection_pool.get_socket()
-    client._connection_pool.release_socket(sock)
+    """All slots of the connection pool of the client are available again.
+
+    Checked on the semaphore of the pool: taking a socket would open another
+    connection, which the server of the test does not expect.
+    """
+    pool = client._connection_pool
+    assert pool._semaphore.counter == pool.size
