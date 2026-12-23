@@ -619,9 +619,13 @@ def test_broken_content_encoding_never_becomes_empty_content(encoding):
 
     with wsgiserver(app):
         response = UserAgent().urlopen(LISTENER_URL, debug_stream=StringIO())
-    for _ in range(2):
-        with pytest.raises((zlib.error, brotli.error)):
-            _ = response.content
+    with pytest.raises((zlib.error, brotli.error)):
+        _ = response.content
+    # the stream is consumed, but neither that nor a second attempt turns the
+    # broken body into empty content
+    assert response.read() == b""
+    with pytest.raises((zlib.error, brotli.error)):
+        _ = response.content
 
 
 def test_debug_stream_does_not_hide_a_truncated_body():
