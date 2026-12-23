@@ -717,6 +717,8 @@ class Session(useragent.UserAgent):
         # overrides this; ``auth=None`` (the default) uses it.
         self._default_auth = resolve_auth(kw.pop("auth", None))
         kw.setdefault("max_redirects", 30)
+        # like requests, whose HTTPAdapter does not retry by default
+        kw.setdefault("max_retries", 0)
         super().__init__(*args, **kw)
         if self.cookiejar is None:
             self.cookiejar = CookieJar()
