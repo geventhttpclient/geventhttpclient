@@ -719,12 +719,14 @@ import requests as _real_requests
 import requests.exceptions as _requests_exceptions
 
 import geventhttpclient as _geventhttpclient
+from geventhttpclient import api as _requests_api
 from geventhttpclient import errors as _errors
 from geventhttpclient import exceptions as _exceptions
 from geventhttpclient.connectionpool import ConnectionPool as _ConnectionPool
 from tests.common import answering_handler as _answering_handler
 from tests.common import assert_pool_slot_is_free as _assert_pool_slot_is_free
 from tests.common import dead_port_url as _dead_port_url
+from tests.common import read_headers as _read_headers
 from tests.common import server as _server
 
 # The public names of requests that geventhttpclient deliberately does not
@@ -1186,3 +1188,38 @@ def test_session_reads_the_body_unless_streamed(kwargs, is_preloaded):
             with pytest.raises(AssertionError):
                 _assert_pool_slot_is_free(client)
         assert b"".join(response.iter_content(4096)) == _PRELOAD_BODY
+
+
+def _get_with_session(**session_kwargs):
+    def get(url):
+        with _Session(network_timeout=0.1, **session_kwargs) as session:
+            session.get(url)
+
+    return get
+
+
+@pytest.mark.parametrize(
+    ("get", "attempts"),
+    [
+        (_get_with_session(), 1),
+        (_get_with_session(max_retries=2), 3),
+        (lambda url: _requests_api.get(url, timeout=0.1), 1),
+    ],
+    ids=["session", "session-max-retries", "api"],
+)
+def test_request_is_not_retried_by_default(get, attempts):
+    """Like requests, a request that timed out is not sent again, unless
+    max_retries is given."""
+    received = []
+    release = _gevent_event.Event()
+
+    def stalling_handler(sock, addr):
+        received.append(_read_headers(sock))
+        release.wait(5)
+
+    with _server(stalling_handler), _gevent.Timeout(5), pytest.raises(_requests.ReadTimeout):
+        try:
+            get(_BASE)
+        finally:
+            release.set()
+    assert len(received) == attempts
