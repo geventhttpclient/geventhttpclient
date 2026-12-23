@@ -222,22 +222,27 @@ def _dead_port_url():
     return f"http://127.0.0.1:{dead_port}/"
 
 
+_TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
+
+
 @pytest.mark.parametrize(
-    ("method", "make_url", "expected"),
+    ("method", "make_url", "client_kwargs", "expected"),
     [
-        ("GET", _dead_port_url, ConnectError),
+        # default timeouts: Windows retries a connect to a closed port for
+        # about 2 s before it reports the refusal
+        ("GET", _dead_port_url, {"max_retries": 0}, ConnectError),
         # the server never answers the TLS handshake
-        ("GET", lambda: f"https://127.0.0.1:{LISTENER[1]}/", ConnectTimeout),
-        ("GET", lambda: BASE, ReadTimeout),
-        ("POST", lambda: BASE, ReadTimeout),
+        ("GET", lambda: f"https://127.0.0.1:{LISTENER[1]}/", _TIMEOUTS, ConnectTimeout),
+        ("GET", lambda: BASE, _TIMEOUTS, ReadTimeout),
+        ("POST", lambda: BASE, _TIMEOUTS, ReadTimeout),
     ],
     ids=["refused", "connect-timeout", "read-timeout-get", "read-timeout-post"],
 )
-def test_engine_errors_are_translated(method, make_url, expected):
+def test_engine_errors_are_translated(method, make_url, client_kwargs, expected):
     release = gevent.event.Event()
 
     with server(lambda sock, addr: release.wait(5)):
-        with Client(timeout=(0.1, 0.1), max_retries=1) as client, pytest.raises(expected):
+        with Client(**client_kwargs) as client, pytest.raises(expected):
             client.request(method, make_url())
         release.set()
 
