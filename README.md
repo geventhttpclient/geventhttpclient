@@ -274,9 +274,10 @@ response = client.post("/post", body=generate_data())
 
 Chunked encoding requires HTTP/1.1; HTTP/1.0 requests raise a `ValueError`. A user-provided
 `Content-Length` header is dropped when chunked encoding is used. Otherwise it has to match the
-length of the body, and a user-provided `Transfer-Encoding` has to end in `chunked`, or the request
-raises a `ValueError` before anything is sent. `Transfer-Encoding: identity` means no transfer
-coding and is not sent.
+length of the body, and a user-provided `Transfer-Encoding` has to end in `chunked` and name it only
+once, or the request raises a `ValueError` before anything is sent. `Transfer-Encoding: identity`
+as the whole value means no transfer coding and is not sent; within a list of codings it raises a
+`ValueError`.
 
 ### Proxy support
 

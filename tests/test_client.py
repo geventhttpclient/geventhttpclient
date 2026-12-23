@@ -781,6 +781,18 @@ def test_header_value_that_cannot_be_sent_is_refused(value, error):
             ValueError,
             id="transfer-encoding-chunked-in-two-lines",
         ),
+        pytest.param(
+            b"hello",
+            {"Transfer-Encoding": "identity, chunked"},
+            ValueError,
+            id="transfer-encoding-identity-in-a-list",
+        ),
+        pytest.param(
+            b"hello",
+            _transfer_encoding_lines("identity", "chunked"),
+            ValueError,
+            id="transfer-encoding-identity-in-two-lines",
+        ),
         pytest.param({"a": "1"}, None, TypeError, id="mapping-body"),
     ],
 )

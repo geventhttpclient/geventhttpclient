@@ -138,8 +138,9 @@ def _is_chunked_transfer_requested(header_fields: Headers) -> bool:
     RFC 9112 section 6.1: a client that applies a transfer coding to a request
     applies chunked as the final one, and section 7: only once; any other
     final coding and a repeated chunked raise a ValueError. `identity` is not
-    a registered transfer coding since RFC 7230 and is treated as none, which
-    lets a request switch off a default chunked.
+    a registered transfer coding since RFC 7230: as the whole value it is
+    treated as none, which lets a request switch off a default chunked; in a
+    list of codings it raises a ValueError.
     """
     codings = [
         coding.strip().lower()
@@ -148,6 +149,8 @@ def _is_chunked_transfer_requested(header_fields: Headers) -> bool:
     ]
     if not codings or codings == [TRANSFER_ENCODING_IDENTITY]:
         return False
+    if TRANSFER_ENCODING_IDENTITY in codings:
+        raise ValueError(f"identity is not a transfer coding to apply, in {', '.join(codings)!r}")
     if codings[-1] != TRANSFER_ENCODING_CHUNKED:
         raise ValueError(
             f"the transfer coding of a request must end in chunked, not {', '.join(codings)!r}"
