@@ -463,7 +463,8 @@ def test_delete_with_body():
 
 
 def test_chunked_transfer_header_override():
-    """A request-level Transfer-Encoding header overrides the client default."""
+    """A request-level Transfer-Encoding: identity switches off the client
+    default chunked; identity is sent as no Transfer-Encoding at all."""
 
     def handler(sock, addr):
         data = b""
@@ -472,7 +473,7 @@ def test_chunked_transfer_header_override():
             assert block, "connection closed before request was complete"
             data += block
         header = data.split(b"\r\n\r\n", 1)[0].lower()
-        assert b"chunked" not in header
+        assert b"transfer-encoding" not in header
         assert b"content-length: 4" in header
         sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 
@@ -480,6 +481,37 @@ def test_chunked_transfer_header_override():
         client = HTTPClient(*LISTENER, headers={"Transfer-Encoding": "chunked"})
         response = client.post("/", body=b"data", headers={"Transfer-Encoding": "identity"})
         assert response.status_code == 200
+
+
+def test_body_of_unknown_length_is_chunked_despite_transfer_encoding_identity():
+    body = b"0123456789"
+    with server(chunked_echo_handler(body)):
+        client = HTTPClient(*LISTENER)
+        response = client.post("/", body=iter([body]), headers={"Transfer-Encoding": "identity"})
+        assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("body", "headers"),
+    [
+        pytest.param(b"hello", {"Content-Length": "3"}, id="content-length-too-short"),
+        pytest.param(b"hello", {"Content-Length": "9"}, id="content-length-too-long"),
+        pytest.param(b"", {"Content-Length": "5"}, id="content-length-without-body"),
+        pytest.param(b"hello", {"Content-Length": ["5", "5"]}, id="content-length-twice"),
+        pytest.param(b"hello", {"Transfer-Encoding": "gzip"}, id="transfer-encoding-gzip"),
+        pytest.param(
+            b"hello",
+            {"Transfer-Encoding": "chunked, gzip"},
+            id="transfer-encoding-chunked-not-last",
+        ),
+    ],
+)
+def test_framing_headers_not_matching_the_body_are_refused(body, headers):
+    """RFC 9112 sections 6.1 and 6.3: chunked is the final transfer coding of
+    a request, and a Content-Length is the length of the body."""
+    with header_echo_server() as received, pytest.raises(ValueError):
+        HTTPClient(*LISTENER).post("/", body=body, headers=headers)
+    assert received == []
 
 
 def readline_multibyte_sep(sock, addr):

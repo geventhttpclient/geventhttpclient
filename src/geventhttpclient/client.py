@@ -58,6 +58,7 @@ HEADER_HOST = "Host"
 HEADER_CONTENT_LENGTH = "Content-Length"
 HEADER_TRANSFER_ENCODING = "Transfer-Encoding"
 TRANSFER_ENCODING_CHUNKED = "chunked"
+TRANSFER_ENCODING_IDENTITY = "identity"
 HEADER_PROXY_AUTHORIZATION = "Proxy-Authorization"
 HEADER_EXPECT = "Expect"
 EXPECT_100_CONTINUE = "100-continue"
@@ -132,22 +133,52 @@ def _note_body_started(error: BaseException, started: bool) -> None:
     error.body_started = started  # type: ignore[attr-defined]
 
 
+def _is_chunked_transfer_requested(header_fields: Headers) -> bool:
+    """Check whether the Transfer-Encoding of the caller ends in chunked.
+
+    RFC 9112 section 6.1: a client that applies a transfer coding to a request
+    applies chunked as the final one, any other final coding raises a
+    ValueError. `identity` is not a registered transfer coding since RFC 7230
+    and is treated as none, which lets a request switch off a default chunked.
+    """
+    codings = [
+        coding.strip().lower()
+        for value in header_fields.getlist(HEADER_TRANSFER_ENCODING)
+        for coding in str(value).split(",")
+    ]
+    if not codings or codings == [TRANSFER_ENCODING_IDENTITY]:
+        return False
+    if codings[-1] != TRANSFER_ENCODING_CHUNKED:
+        raise ValueError(
+            f"the transfer coding of a request must end in chunked, not {', '.join(codings)!r}"
+        )
+    return True
+
+
+def _check_content_length(header_fields: Headers, body_length: int | None) -> None:
+    """Raise a ValueError if the Content-Length of the caller is not the length
+    of the body. RFC 9112 section 6.3: the server would read the rest of the
+    body as the next request, or wait for bytes that never come."""
+    values = [str(value).strip() for value in header_fields.getlist(HEADER_CONTENT_LENGTH)]
+    if values != [str(body_length)]:
+        raise ValueError(
+            f"Content-Length {', '.join(values)!r} does not match the body length {body_length}"
+        )
+
+
 def _uses_chunked_transfer(
-    header_fields: HeadersDataType,
+    header_fields: Headers,
     body: str | bytes | bytearray | memoryview | IO[bytes] | Iterable[bytes] | None,
 ) -> bool:
     """Check whether the body must be sent with chunked transfer coding.
 
-    That is the case when the user requested `Transfer-Encoding: chunked`, or
-    when the body is a stream of unknown length (iterable or file-like object
-    without usable fileno) that cannot be announced with a Content-Length.
+    That is the case when the caller requested `Transfer-Encoding: chunked`,
+    or when the body is a stream of unknown length (iterable or file-like
+    object without usable fileno) that cannot be announced with a
+    Content-Length.
     """
-    for field, value in header_fields.items():
-        if (
-            field.lower() == HEADER_TRANSFER_ENCODING.lower()
-            and TRANSFER_ENCODING_CHUNKED in str(value).lower()
-        ):
-            return True
+    if _is_chunked_transfer_requested(header_fields):
+        return True
     if body is None:
         # No body at all; unknown-length streams are chunked, None is not.
         return False
@@ -393,11 +424,18 @@ class HTTPClient:
             header_fields[HEADER_PROXY_AUTHORIZATION] = f"Basic {token}"
         if chunked is None:
             chunked = _uses_chunked_transfer(header_fields, body)
-        if chunked and HEADER_TRANSFER_ENCODING not in header_fields:
-            header_fields[HEADER_TRANSFER_ENCODING] = TRANSFER_ENCODING_CHUNKED
+        if not _is_chunked_transfer_requested(header_fields):
+            # no Transfer-Encoding, or identity: that is not a registered
+            # transfer coding since RFC 7230 and is treated as none
+            if HEADER_TRANSFER_ENCODING in header_fields:
+                del header_fields[HEADER_TRANSFER_ENCODING]
+            if chunked:
+                header_fields[HEADER_TRANSFER_ENCODING] = TRANSFER_ENCODING_CHUNKED
         if chunked and HEADER_CONTENT_LENGTH in header_fields:
             # Content-Length must not be sent alongside Transfer-Encoding: chunked
             del header_fields[HEADER_CONTENT_LENGTH]
+        if not chunked and HEADER_CONTENT_LENGTH in header_fields:
+            _check_content_length(header_fields, _get_body_length(body) if body else 0)
         method_carries_body = method.upper() in _BODY_CARRYING_METHODS
         if body and not chunked and HEADER_CONTENT_LENGTH not in header_fields:
             body_length = _get_body_length(body)
