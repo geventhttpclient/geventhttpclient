@@ -1,5 +1,6 @@
 import base64
 import errno
+import io
 import os
 import re
 import stat
@@ -78,13 +79,20 @@ METHOD_TRACE = "TRACE"
 def _get_body_length(body: Any) -> int | None:
     """Return the number of bytes the body sends, None if that is unknown.
 
-    Only bytes-like data and a regular file have a length: the len() of an
-    iterable counts its items, and the `st_size` of a pipe, a socket or a
-    device is not the number of bytes they deliver, so such a body is sent
-    with chunked transfer coding (RFC 9112 section 6.3).
+    Only bytes-like data and a regular file opened in binary mode have a
+    length: the len() of an iterable counts its items, and the `st_size` of
+    a pipe, a socket or a device is not the number of bytes they deliver, so
+    such a body is sent with chunked transfer coding (RFC 9112 section 6.3).
+
+    A file is sent byte for byte only when it is opened in binary mode. A
+    text stream yields str, which is sent as UTF-8 like a str body; a file
+    opened in text mode is decoded by the caller's choice and its size on
+    disk is not the length of that UTF-8.
     """
     if isinstance(body, (bytes, bytearray, memoryview)):
         return memoryview(body).nbytes
+    if isinstance(body, io.TextIOBase):
+        return None
     try:
         file_stat = os.fstat(body.fileno())
     except (AttributeError, OSError):
