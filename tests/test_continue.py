@@ -3,19 +3,9 @@ import pytest
 
 from geventhttpclient import HTTPClient
 from geventhttpclient.response import HTTPParseError
-from tests.common import LISTENER, assert_pool_slot_is_free, server
+from tests.common import LISTENER, assert_pool_slot_is_free, read_headers, server
 
 BODY = b"0123456789" * 100
-
-
-def read_headers(sock):
-    """Read from the socket until the end of the request headers."""
-    data = b""
-    while b"\r\n\r\n" not in data:
-        block = sock.recv(4096)
-        assert block, "connection closed before request headers were complete"
-        data += block
-    return data
 
 
 def continue_then_response(final_response):

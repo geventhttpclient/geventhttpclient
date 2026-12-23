@@ -7,6 +7,7 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 from io import BytesIO, StringIO
 
 import brotli
+import gevent.event
 import gevent.server
 import pytest
 
@@ -31,6 +32,7 @@ from tests.common import (
     TEST_PORT,
     check_upload,
     parse_request_headers,
+    recording_app,
     server,
     wsgiserver,
 )
@@ -156,18 +158,22 @@ def test_file_post(tmp_file):
 
 def test_retry_after_timeout_sends_the_whole_file_again(tmp_file):
     bodies = []
+    retried = gevent.event.Event()
+    first_done = gevent.event.Event()
 
     def handler(env, start_response):
         bodies.append(env["wsgi.input"].read())
         if len(bodies) == 1:
-            gevent.sleep(0.5)
+            # answer the first request only after the client gave up on it
+            retried.wait(5)
+            first_done.set()
         start_response("200 OK", [])
         return []
 
     with wsgiserver(handler), open(tmp_file, "rb") as payload:
         UserAgent(network_timeout=0.2).urlopen(LISTENER_URL, method="PUT", payload=payload)
-        # let the first handler finish before the server is stopped
-        gevent.sleep(0.4)
+        retried.set()
+        first_done.wait(5)
     assert bodies == [b"123456789", b"123456789"]
 
 
@@ -181,13 +187,9 @@ class _RetryingUserAgent(UserAgent):
 @pytest.mark.parametrize("first_status", ["200 OK", "503 Service Unavailable"])
 def test_retry_after_an_unwanted_response_sends_the_whole_file_again(tmp_file, first_status):
     bodies = []
+    app = recording_app(bodies, (first_status, b""), ("200 OK", b"ok"))
 
-    def handler(env, start_response):
-        bodies.append(env["wsgi.input"].read())
-        start_response(first_status if len(bodies) == 1 else "200 OK", [])
-        return [] if len(bodies) == 1 else [b"ok"]
-
-    with wsgiserver(handler), open(tmp_file, "rb") as payload:
+    with wsgiserver(app), open(tmp_file, "rb") as payload:
         payload.seek(4)
         agent = _RetryingUserAgent(network_timeout=1)
         assert agent.urlopen(LISTENER_URL, method="PUT", payload=payload, to_string=True) == b"ok"
@@ -197,12 +199,10 @@ def test_retry_after_an_unwanted_response_sends_the_whole_file_again(tmp_file, f
 def test_used_up_payload_is_not_retried():
     bodies = []
 
-    def handler(env, start_response):
-        bodies.append(env["wsgi.input"].read())
-        start_response("200 OK", [])
-        return []
-
-    with wsgiserver(handler), pytest.raises(RetriesExceeded) as excinfo:
+    with (
+        wsgiserver(recording_app(bodies, ("200 OK", b""))),
+        pytest.raises(RetriesExceeded) as excinfo,
+    ):
         UserAgent().urlopen(LISTENER_URL, method="PUT", payload=iter([b"abc"]), to_string=True)
     assert isinstance(excinfo.value.original, EmptyResponse)
     assert bodies == [b"abc"]
@@ -247,22 +247,14 @@ def test_one_shot_payload_is_retried_after_a_connect_timeout(monkeypatch):
         return connect(self, sock, address)
 
     monkeypatch.setattr(ConnectionPool, "_connect_socket", flaky_connect)
-    with wsgiserver(check_put_abc):
+    with wsgiserver(check_upload(b"abc", method="PUT")):
         response = UserAgent().urlopen(LISTENER_URL, method="PUT", payload=iter([b"abc"]))
         assert response.status_code == 200
     assert len(attempts) == 2
 
 
-def check_put_abc(env, start_response):
-    assert env["wsgi.input"].read() == b"abc"
-    start_response("200 OK", [])
-    return []
-
-
-def test_redirect_307_resends_from_the_same_position(tmp_file):
-    bodies = []
-
-    def handler(env, start_response):
+def _redirect_307_app(bodies):
+    def app(env, start_response):
         bodies.append(env["wsgi.input"].read())
         if env["PATH_INFO"] == "/":
             start_response("307 Temporary Redirect", [("Location", "/target")])
@@ -270,10 +262,30 @@ def test_redirect_307_resends_from_the_same_position(tmp_file):
             start_response("200 OK", [])
         return []
 
-    with wsgiserver(handler), open(tmp_file, "rb") as payload:
+    return app
+
+
+def test_redirect_307_resends_from_the_same_position(tmp_file):
+    bodies = []
+    with wsgiserver(_redirect_307_app(bodies)), open(tmp_file, "rb") as payload:
         payload.seek(4)
         UserAgent(network_timeout=1).urlopen(LISTENER_URL, method="PUT", payload=payload)
     assert bodies == [b"56789", b"56789"]
+
+
+class _Chunks:
+    """An iterable which starts over when iterated again."""
+
+    def __iter__(self):
+        yield b"1234"
+        yield b"56789"
+
+
+def test_redirect_307_resends_an_iterable_which_starts_over():
+    bodies = []
+    with wsgiserver(_redirect_307_app(bodies)):
+        UserAgent(network_timeout=1).urlopen(LISTENER_URL, method="PUT", payload=_Chunks())
+    assert bodies == [b"123456789", b"123456789"]
 
 
 def test_multipart_file(tmp_file):

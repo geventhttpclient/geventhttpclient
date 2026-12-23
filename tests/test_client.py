@@ -17,6 +17,7 @@ from geventhttpclient.client import (
     METHOD_GET,
     HTTPClient,
     _may_retry_after_send_error,
+    _rewind_body,
 )
 from geventhttpclient.connectionpool import ConnectionPool
 from geventhttpclient.header import Headers
@@ -27,6 +28,7 @@ from tests.common import (
     check_upload,
     header_echo_server,
     parse_request_headers,
+    read_headers,
     server,
     wsgiserver,
 )
@@ -602,10 +604,7 @@ def _read_request(sock):
         assert block, "connection closed before the request was complete"
         return block
 
-    data = b""
-    while b"\r\n\r\n" not in data:
-        data += receive()
-    head, body = data.split(b"\r\n\r\n", 1)
+    head, body = read_headers(sock).split(b"\r\n\r\n", 1)
     if b"transfer-encoding: chunked" in head.lower():
         while not body.endswith(b"0\r\n\r\n"):
             body += receive()
@@ -656,6 +655,58 @@ def test_file_is_sent_from_its_current_position(tmp_path):
         with wsgiserver(check_upload(b"456789", length=6)):
             client = HTTPClient(*LISTENER, network_timeout=1)
             assert client.post("/", body=body).status_code == 200
+
+
+class _Unseekable(io.RawIOBase):
+    def readable(self):
+        return True
+
+    def seek(self, offset, whence=0):
+        raise OSError(29, "Illegal seek")
+
+
+class _ReadOnly:
+    def read(self, n=-1):
+        return b""
+
+
+class _Chunks:
+    def __iter__(self):
+        yield b"abc"
+
+
+def _generator():
+    yield b"abc"
+
+
+_REWIND_CASES = [
+    (None, True),
+    (b"abc", True),
+    ("abc", True),
+    (memoryview(b"abc"), True),
+    ({"a": "1"}, True),
+    (_Chunks(), True),
+    (io.BytesIO(b"abc"), True),
+    (iter([b"abc"]), False),
+    (_generator(), False),
+    (_Unseekable(), False),
+    (_ReadOnly(), False),
+]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"), _REWIND_CASES, ids=[type(body).__name__ for body, _ in _REWIND_CASES]
+)
+def test_rewind_body(body, expected):
+    assert _rewind_body(body, None) is expected
+
+
+def test_rewind_body_returns_to_the_start_position():
+    body = io.BytesIO(b"0123456789")
+    body.seek(4)
+    body.read()
+    assert _rewind_body(body, 4)
+    assert body.read() == b"456789"
 
 
 class TestIsSocketAlive:
