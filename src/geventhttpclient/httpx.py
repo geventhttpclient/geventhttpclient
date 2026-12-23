@@ -25,7 +25,7 @@ from urllib.parse import unquote, urljoin
 import gevent.ssl
 
 from geventhttpclient import errors
-from geventhttpclient.auth import BasicAuth, resolve_auth
+from geventhttpclient.auth import AuthValue, BasicAuth, resolve_auth
 from geventhttpclient.header import HeadersDataType, copy_headers
 from geventhttpclient.requests import RequestsResponse, Session
 from geventhttpclient.url import URL, ParamsDataType
@@ -495,6 +495,16 @@ def _is_known_encoding(encoding: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+class UseClientDefault:
+    """The type of USE_CLIENT_DEFAULT, the default of the parameters of a
+    request that the client configures, like httpx: ``auth=None`` on a
+    request means no auth, ``auth=USE_CLIENT_DEFAULT`` the auth of the
+    client."""
+
+
+USE_CLIENT_DEFAULT = UseClientDefault()
+
+
 class _Unset:
     """The type of the default of a Timeout parameter that is not given."""
 
@@ -726,11 +736,34 @@ class Client(Session):
         self,
         method: str,
         url: str | URL,
-        **kw: Any,
+        *,
+        content: Payload = None,
+        data: Payload = None,
+        files: FilesInput | None = None,
+        json: Any = None,
+        params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        auth: AuthValue | UseClientDefault = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+        timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
     ) -> Response:
         """Send a request and read the body of its response, like httpx;
         :meth:`stream` leaves the body to the caller."""
-        response = self._send(method, url, **kw)
+        response = self._send(
+            method,
+            url,
+            content=content,
+            data=data,
+            files=files,
+            json=json,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            auth=auth,
+            follow_redirects=follow_redirects,
+            timeout=timeout,
+        )
         try:
             response.read()
         except BaseException:
@@ -738,36 +771,75 @@ class Client(Session):
             raise
         return response
 
+    @contextmanager
+    def stream(
+        self,
+        method: str,
+        url: str | URL,
+        *,
+        content: Payload = None,
+        data: Payload = None,
+        files: FilesInput | None = None,
+        json: Any = None,
+        params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        auth: AuthValue | UseClientDefault = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+        timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
+    ) -> Iterator[Response]:
+        """Send a request and leave the body of its response unread; the
+        response is closed on context exit."""
+        response = self._send(
+            method,
+            url,
+            content=content,
+            data=data,
+            files=files,
+            json=json,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            auth=auth,
+            follow_redirects=follow_redirects,
+            timeout=timeout,
+        )
+        try:
+            yield response
+        finally:
+            response.close()
+
     def _send(
         self,
         method: str,
         url: str | URL,
         *,
-        params: ParamsDataType | None = None,
         content: Payload = None,
         data: Payload = None,
-        headers: HeadersDataType | None = None,
-        cookies: Any = None,
         files: FilesInput | None = None,
         json: Any = None,
-        follow_redirects: bool | None = None,
-        auth: Any = None,
-        timeout: float | tuple[float, float] | None = None,
+        params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        auth: AuthValue | UseClientDefault = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+        timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
     ) -> Response:
-        """Send a request and return its response with the body unread."""
+        """Send a request and return its response with the body unread.
+
+        Like in httpx, ``auth=None`` sends no Authorization header, also
+        when the client has auth.
+        """
         if cookies is not None:
             raise NotImplementedError(
                 "per-request cookies are not supported; configure them on the client"
             )
-        if timeout is not None:
+        if not isinstance(timeout, UseClientDefault):
             raise NotImplementedError(
                 "per-request timeouts are not supported; configure a timeout on the client"
             )
-        if auth is not None:
-            raise NotImplementedError(
-                "per-request auth is not supported; configure auth on the client"
-            )
-        if follow_redirects is None:
+        auth_header = self.auth_header if isinstance(auth, UseClientDefault) else resolve_auth(auth)
+        if isinstance(follow_redirects, UseClientDefault):
             follow_redirects = self.follow_redirects
 
         payload: Payload | None = data if data is not None else content
@@ -778,9 +850,9 @@ class Client(Session):
             headers = copy_headers(headers)
             headers["Content-Type"] = "application/json"
 
-        if self.auth_header:
+        if auth_header:
             headers = copy_headers(headers)
-            headers.setdefault("Authorization", self.auth_header)
+            headers.setdefault("Authorization", auth_header)
 
         return cast(
             Response,
@@ -792,7 +864,7 @@ class Client(Session):
                 files=files,
                 json=None,
                 data=payload,
-                allow_redirects=bool(follow_redirects),
+                allow_redirects=follow_redirects,
                 # the httpx surface decides about reading the body itself
                 stream=True,
             ),
@@ -807,52 +879,183 @@ class Client(Session):
         except _ENGINE_ERRORS as error:
             _raise_translated(error, None)
 
-    @contextmanager
-    def stream(self, method: str, url: str, **kw: Any) -> Iterator[Response]:
-        """Send a request and leave the body of its response unread; the
-        response is closed on context exit."""
-        response = self._send(method, url, **kw)
-        try:
-            yield response
-        finally:
-            response.close()
-
-    def get(self, url: str | URL, **kw: Any) -> Response:
-        return self.request("GET", url, **kw)
-
-    def options(self, url: str | URL, **kw: Any) -> Response:
-        return self.request("OPTIONS", url, **kw)
-
-    def head(self, url: str | URL, **kw: Any) -> Response:
-        return self.request("HEAD", url, **kw)
-
-    def post(
+    def get(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
         url: str | URL,
+        *,
+        params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        auth: AuthValue | UseClientDefault = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+        timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
+    ) -> Response:
+        return self.request(
+            "GET",
+            url,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            auth=auth,
+            follow_redirects=follow_redirects,
+            timeout=timeout,
+        )
+
+    def options(  # type: ignore[override]  # httpx takes keyword-only arguments
+        self,
+        url: str | URL,
+        *,
+        params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        auth: AuthValue | UseClientDefault = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+        timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
+    ) -> Response:
+        return self.request(
+            "OPTIONS",
+            url,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            auth=auth,
+            follow_redirects=follow_redirects,
+            timeout=timeout,
+        )
+
+    def head(  # type: ignore[override]  # httpx takes keyword-only arguments
+        self,
+        url: str | URL,
+        *,
+        params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        auth: AuthValue | UseClientDefault = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+        timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
+    ) -> Response:
+        return self.request(
+            "HEAD",
+            url,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            auth=auth,
+            follow_redirects=follow_redirects,
+            timeout=timeout,
+        )
+
+    def post(  # type: ignore[override]  # httpx takes keyword-only arguments
+        self,
+        url: str | URL,
+        *,
+        content: Payload = None,
         data: Payload = None,
+        files: FilesInput | None = None,
         json: Any = None,
-        **kw: Any,
+        params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        auth: AuthValue | UseClientDefault = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+        timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
     ) -> Response:
-        return self.request("POST", url, data=data, json=json, **kw)
+        return self.request(
+            "POST",
+            url,
+            content=content,
+            data=data,
+            files=files,
+            json=json,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            auth=auth,
+            follow_redirects=follow_redirects,
+            timeout=timeout,
+        )
 
-    def put(
+    def put(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
         url: str | URL,
+        *,
+        content: Payload = None,
         data: Payload = None,
-        **kw: Any,
+        files: FilesInput | None = None,
+        json: Any = None,
+        params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        auth: AuthValue | UseClientDefault = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+        timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
     ) -> Response:
-        return self.request("PUT", url, data=data, **kw)
+        return self.request(
+            "PUT",
+            url,
+            content=content,
+            data=data,
+            files=files,
+            json=json,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            auth=auth,
+            follow_redirects=follow_redirects,
+            timeout=timeout,
+        )
 
-    def patch(
+    def patch(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
         url: str | URL,
+        *,
+        content: Payload = None,
         data: Payload = None,
-        **kw: Any,
+        files: FilesInput | None = None,
+        json: Any = None,
+        params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        auth: AuthValue | UseClientDefault = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+        timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
     ) -> Response:
-        return self.request("PATCH", url, data=data, **kw)
+        return self.request(
+            "PATCH",
+            url,
+            content=content,
+            data=data,
+            files=files,
+            json=json,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            auth=auth,
+            follow_redirects=follow_redirects,
+            timeout=timeout,
+        )
 
-    def delete(self, url: str | URL, **kw: Any) -> Response:
-        return self.request("DELETE", url, **kw)
+    def delete(  # type: ignore[override]  # httpx takes keyword-only arguments
+        self,
+        url: str | URL,
+        *,
+        params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        auth: AuthValue | UseClientDefault = USE_CLIENT_DEFAULT,
+        follow_redirects: bool | UseClientDefault = USE_CLIENT_DEFAULT,
+        timeout: TimeoutTypes | UseClientDefault = USE_CLIENT_DEFAULT,
+    ) -> Response:
+        return self.request(
+            "DELETE",
+            url,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            auth=auth,
+            follow_redirects=follow_redirects,
+            timeout=timeout,
+        )
 
     @property
     def is_closed(self) -> bool:
@@ -868,46 +1071,310 @@ class Client(Session):
 # ---------------------------------------------------------------------------
 
 
-def request(method: str, url: str, **kw: Any) -> Response:
+def request(
+    method: str,
+    url: str | URL,
+    *,
+    params: ParamsDataType | None = None,
+    content: Payload = None,
+    data: Payload = None,
+    files: FilesInput | None = None,
+    json: Any = None,
+    headers: HeadersDataType | None = None,
+    cookies: CookieTypes | None = None,
+    auth: AuthValue = None,
+    proxy: str | None = None,
+    timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
+    follow_redirects: bool = False,
+    verify: bool | str | ssl.SSLContext = True,
+    trust_env: bool = True,
+) -> Response:
     """Send a request with a client of its own, like httpx: nothing, cookies
     included, is shared with other calls, and redirects are followed only
-    with ``follow_redirects=True``."""
-    with Client() as client:
-        return client.request(method, url, **kw)
+    with ``follow_redirects=True``. The cookies, proxy, verify, timeout and
+    trust_env arguments configure that client."""
+    with Client(
+        cookies=cookies,
+        proxy=proxy,
+        verify=verify,
+        timeout=timeout,
+        trust_env=trust_env,
+    ) as client:
+        return client.request(
+            method,
+            url,
+            params=params,
+            content=content,
+            data=data,
+            files=files,
+            json=json,
+            headers=headers,
+            auth=auth,
+            follow_redirects=follow_redirects,
+        )
 
 
-def get(url: str, **kw: Any) -> Response:
-    return request("GET", url, **kw)
+def get(
+    url: str | URL,
+    *,
+    params: ParamsDataType | None = None,
+    headers: HeadersDataType | None = None,
+    cookies: CookieTypes | None = None,
+    auth: AuthValue = None,
+    proxy: str | None = None,
+    follow_redirects: bool = False,
+    verify: bool | str | ssl.SSLContext = True,
+    timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
+    trust_env: bool = True,
+) -> Response:
+    return request(
+        "GET",
+        url,
+        params=params,
+        headers=headers,
+        cookies=cookies,
+        auth=auth,
+        proxy=proxy,
+        follow_redirects=follow_redirects,
+        verify=verify,
+        timeout=timeout,
+        trust_env=trust_env,
+    )
 
 
-def post(url: str, **kw: Any) -> Response:
-    return request("POST", url, **kw)
+def options(
+    url: str | URL,
+    *,
+    params: ParamsDataType | None = None,
+    headers: HeadersDataType | None = None,
+    cookies: CookieTypes | None = None,
+    auth: AuthValue = None,
+    proxy: str | None = None,
+    follow_redirects: bool = False,
+    verify: bool | str | ssl.SSLContext = True,
+    timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
+    trust_env: bool = True,
+) -> Response:
+    return request(
+        "OPTIONS",
+        url,
+        params=params,
+        headers=headers,
+        cookies=cookies,
+        auth=auth,
+        proxy=proxy,
+        follow_redirects=follow_redirects,
+        verify=verify,
+        timeout=timeout,
+        trust_env=trust_env,
+    )
 
 
-def put(url: str, **kw: Any) -> Response:
-    return request("PUT", url, **kw)
+def head(
+    url: str | URL,
+    *,
+    params: ParamsDataType | None = None,
+    headers: HeadersDataType | None = None,
+    cookies: CookieTypes | None = None,
+    auth: AuthValue = None,
+    proxy: str | None = None,
+    follow_redirects: bool = False,
+    verify: bool | str | ssl.SSLContext = True,
+    timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
+    trust_env: bool = True,
+) -> Response:
+    return request(
+        "HEAD",
+        url,
+        params=params,
+        headers=headers,
+        cookies=cookies,
+        auth=auth,
+        proxy=proxy,
+        follow_redirects=follow_redirects,
+        verify=verify,
+        timeout=timeout,
+        trust_env=trust_env,
+    )
 
 
-def patch(url: str, **kw: Any) -> Response:
-    return request("PATCH", url, **kw)
+def post(
+    url: str | URL,
+    *,
+    content: Payload = None,
+    data: Payload = None,
+    files: FilesInput | None = None,
+    json: Any = None,
+    params: ParamsDataType | None = None,
+    headers: HeadersDataType | None = None,
+    cookies: CookieTypes | None = None,
+    auth: AuthValue = None,
+    proxy: str | None = None,
+    follow_redirects: bool = False,
+    verify: bool | str | ssl.SSLContext = True,
+    timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
+    trust_env: bool = True,
+) -> Response:
+    return request(
+        "POST",
+        url,
+        content=content,
+        data=data,
+        files=files,
+        json=json,
+        params=params,
+        headers=headers,
+        cookies=cookies,
+        auth=auth,
+        proxy=proxy,
+        follow_redirects=follow_redirects,
+        verify=verify,
+        timeout=timeout,
+        trust_env=trust_env,
+    )
 
 
-def delete(url: str, **kw: Any) -> Response:
-    return request("DELETE", url, **kw)
+def put(
+    url: str | URL,
+    *,
+    content: Payload = None,
+    data: Payload = None,
+    files: FilesInput | None = None,
+    json: Any = None,
+    params: ParamsDataType | None = None,
+    headers: HeadersDataType | None = None,
+    cookies: CookieTypes | None = None,
+    auth: AuthValue = None,
+    proxy: str | None = None,
+    follow_redirects: bool = False,
+    verify: bool | str | ssl.SSLContext = True,
+    timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
+    trust_env: bool = True,
+) -> Response:
+    return request(
+        "PUT",
+        url,
+        content=content,
+        data=data,
+        files=files,
+        json=json,
+        params=params,
+        headers=headers,
+        cookies=cookies,
+        auth=auth,
+        proxy=proxy,
+        follow_redirects=follow_redirects,
+        verify=verify,
+        timeout=timeout,
+        trust_env=trust_env,
+    )
 
 
-def head(url: str, **kw: Any) -> Response:
-    return request("HEAD", url, **kw)
+def patch(
+    url: str | URL,
+    *,
+    content: Payload = None,
+    data: Payload = None,
+    files: FilesInput | None = None,
+    json: Any = None,
+    params: ParamsDataType | None = None,
+    headers: HeadersDataType | None = None,
+    cookies: CookieTypes | None = None,
+    auth: AuthValue = None,
+    proxy: str | None = None,
+    follow_redirects: bool = False,
+    verify: bool | str | ssl.SSLContext = True,
+    timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
+    trust_env: bool = True,
+) -> Response:
+    return request(
+        "PATCH",
+        url,
+        content=content,
+        data=data,
+        files=files,
+        json=json,
+        params=params,
+        headers=headers,
+        cookies=cookies,
+        auth=auth,
+        proxy=proxy,
+        follow_redirects=follow_redirects,
+        verify=verify,
+        timeout=timeout,
+        trust_env=trust_env,
+    )
 
 
-def options(url: str, **kw: Any) -> Response:
-    return request("OPTIONS", url, **kw)
+def delete(
+    url: str | URL,
+    *,
+    params: ParamsDataType | None = None,
+    headers: HeadersDataType | None = None,
+    cookies: CookieTypes | None = None,
+    auth: AuthValue = None,
+    proxy: str | None = None,
+    follow_redirects: bool = False,
+    timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
+    verify: bool | str | ssl.SSLContext = True,
+    trust_env: bool = True,
+) -> Response:
+    return request(
+        "DELETE",
+        url,
+        params=params,
+        headers=headers,
+        cookies=cookies,
+        auth=auth,
+        proxy=proxy,
+        follow_redirects=follow_redirects,
+        timeout=timeout,
+        verify=verify,
+        trust_env=trust_env,
+    )
 
 
 @contextmanager
-def stream(method: str, url: str, **kw: Any) -> Iterator[Response]:
+def stream(
+    method: str,
+    url: str | URL,
+    *,
+    params: ParamsDataType | None = None,
+    content: Payload = None,
+    data: Payload = None,
+    files: FilesInput | None = None,
+    json: Any = None,
+    headers: HeadersDataType | None = None,
+    cookies: CookieTypes | None = None,
+    auth: AuthValue = None,
+    proxy: str | None = None,
+    timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
+    follow_redirects: bool = False,
+    verify: bool | str | ssl.SSLContext = True,
+    trust_env: bool = True,
+) -> Iterator[Response]:
     """Stream a response with a client of its own, closed together with the
     response when the context exits. Redirects are followed only with
     ``follow_redirects=True``, like in httpx."""
-    with Client() as client, client.stream(method, url, **kw) as response:
+    with (
+        Client(
+            cookies=cookies,
+            proxy=proxy,
+            verify=verify,
+            timeout=timeout,
+            trust_env=trust_env,
+        ) as client,
+        client.stream(
+            method,
+            url,
+            params=params,
+            content=content,
+            data=data,
+            files=files,
+            json=json,
+            headers=headers,
+            auth=auth,
+            follow_redirects=follow_redirects,
+        ) as response,
+    ):
         yield response

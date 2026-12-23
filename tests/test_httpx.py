@@ -7,6 +7,7 @@ import ssl
 import zlib
 from contextlib import contextmanager, nullcontext
 from datetime import timedelta
+from operator import attrgetter
 
 import brotli
 import gevent
@@ -511,7 +512,17 @@ def test_read_responses_free_their_connection():
     assert [response.content for response in responses] == [_LARGE_BODY, _LARGE_BODY]
 
 
-def test_client_sends_a_request_once_by_default():
+def _get_with_client(url):
+    with Client(timeout=0.1) as client:
+        return client.get(url)
+
+
+@pytest.mark.parametrize(
+    "get",
+    [_get_with_client, lambda url: httpx.get(url, timeout=0.1)],
+    ids=["client", "module-function"],
+)
+def test_a_request_is_sent_once_by_default(get):
     connections = []
     release = gevent.event.Event()
 
@@ -520,9 +531,9 @@ def test_client_sends_a_request_once_by_default():
         read_headers(sock)
         release.wait(5)
 
-    with server(stalling_handler), Client(network_timeout=0.1) as client, gevent.Timeout(3):
+    with server(stalling_handler), gevent.Timeout(3):
         with pytest.raises(ReadTimeout):
-            client.get(BASE)
+            get(BASE)
         release.set()
     assert len(connections) == 1
 
@@ -583,11 +594,41 @@ def test_module_functions_follow_redirects_only_when_asked(call, kw, expected):
         assert call(f"{BASE}/redirect", **kw) == expected
 
 
-def test_per_request_options_not_supported():
-    with wsgiserver(app), Client() as client:
-        for kw in ({"cookies": {}}, {"timeout": 5}, {"auth": ("a", "b")}):
-            with pytest.raises(NotImplementedError):
-                client.request("GET", BASE, **kw)
+@pytest.mark.parametrize("kw", [{"cookies": {}}, {"timeout": 5}], ids=["cookies", "timeout"])
+def test_per_request_options_not_supported(kw):
+    with Client() as client, pytest.raises(NotImplementedError):
+        client.request("GET", BASE, **kw)
+
+
+@pytest.mark.parametrize(
+    ("client_auth", "request_kw", "expected"),
+    [
+        (("user", "pass"), {}, EXPECTED_AUTH),
+        (None, {"auth": ("user", "pass")}, EXPECTED_AUTH),
+        (("other", "pass"), {"auth": httpx.BasicAuth("user", "pass")}, EXPECTED_AUTH),
+        (("user", "pass"), {"auth": None}, None),
+    ],
+    ids=["client", "request", "request-wins", "request-without-auth"],
+)
+def test_per_request_auth(client_auth, request_kw, expected):
+    with header_echo_server() as received, Client(auth=client_auth) as client:
+        client.get(BASE, **request_kw)
+    assert received[0].headers.get("authorization") == expected
+
+
+@pytest.mark.parametrize(
+    ("kw", "field", "expected"),
+    [
+        ({"cookies": {"a": "1"}}, "cookie", "a=1"),
+        ({"auth": ("user", "pass")}, "authorization", EXPECTED_AUTH),
+        ({"headers": {"X-Test": "1"}}, "x-test", "1"),
+    ],
+    ids=["cookies", "auth", "headers"],
+)
+def test_module_functions_take_the_arguments_of_httpx(kw, field, expected):
+    with header_echo_server() as received:
+        httpx.get(BASE, **kw)
+    assert received[0].headers[field] == expected
 
 
 def test_elapsed_and_cookies_are_inherited_from_requests_surface():
@@ -607,26 +648,34 @@ _MISSING_PARAMETERS = {
     "limits": "the engine limits the connections per host, with its concurrency option",
     "event_hooks": "the engine has no hooks",
     "default_encoding": "the default encoding is utf-8",
+    "extensions": "the engine takes no request extensions",
 }
 
 
-def _describe_parameters(function):
-    """Return name, kind and default of the parameters of function that
-    httpx has too."""
+def _describe_parameters(module, name):
+    """Return name, kind and default of the parameters of the function name
+    of module that httpx has too."""
     return [
-        (parameter.name, parameter.kind, repr(parameter.default))
-        for parameter in inspect.signature(function).parameters.values()
+        (
+            parameter.name,
+            parameter.kind,
+            "USE_CLIENT_DEFAULT"
+            if parameter.default is module.USE_CLIENT_DEFAULT
+            else repr(parameter.default),
+        )
+        for parameter in inspect.signature(attrgetter(name)(module)).parameters.values()
         if parameter.name not in _MISSING_PARAMETERS and parameter.kind is not parameter.VAR_KEYWORD
     ]
 
 
-@pytest.mark.parametrize("name", ["Client"])
+_METHODS = ["request", "stream", "get", "options", "head", "post", "put", "patch", "delete"]
+
+
+@pytest.mark.parametrize("name", ["Client", *_METHODS, *(f"Client.{name}" for name in _METHODS)])
 def test_signature_matches_httpx(name):
     """The parameters have the names, kinds and defaults of httpx; Client
     takes the options of the engine as further keyword arguments."""
-    assert _describe_parameters(getattr(httpx, name)) == _describe_parameters(
-        getattr(httpx_library, name)
-    )
+    assert _describe_parameters(httpx, name) == _describe_parameters(httpx_library, name)
 
 
 _MIRRORED_EXCEPTIONS = [
