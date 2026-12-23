@@ -372,6 +372,12 @@ def _file_body(tmp_path, data, position=0):
     return body
 
 
+def _text_file_body(tmp_path, text, encoding):
+    path = tmp_path / "body"
+    path.write_text(text, encoding=encoding)
+    return path.open(encoding=encoding)
+
+
 class _GrowingFile(io.FileIO):
     """A regular file to which more data is appended once it is being sent."""
 
@@ -599,6 +605,18 @@ _FRAMING_ROWS = [
         lambda tmp_path: _file_body(tmp_path, b"0123456789", position=4),
         sent=b"456789",
         content_length=["6"],
+    ),
+    _framing_row(
+        "text-file",
+        lambda tmp_path: _text_file_body(tmp_path, "K\xf6ln\n" * 2000, encoding="latin-1"),
+        sent="K\xf6ln\n".encode() * 2000,
+        transfer_encoding=["chunked"],
+    ),
+    _framing_row(
+        "string-io",
+        lambda _: io.StringIO("K\xf6ln\n" * 2000),
+        sent="K\xf6ln\n".encode() * 2000,
+        transfer_encoding=["chunked"],
     ),
     _framing_row(
         "empty-file",
