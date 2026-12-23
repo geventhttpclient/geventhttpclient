@@ -230,7 +230,9 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
     (errors.BadStatusCode, HTTPStatusError),
     (errors.RetriesExceeded, TransportError),
     (errors.UnrewoundBodyError, TransportError),
-    (errors.UnsupportedRedirectSchemeError, TransportError),
+    (errors.MissingSchemeError, UnsupportedProtocol),
+    (errors.UnsupportedSchemeError, UnsupportedProtocol),
+    (errors.UnsupportedRedirectSchemeError, UnsupportedProtocol),
     # the builtin ConnectionError, an OSError such as a refused connection
     (ConnectionError, ConnectError),
     # a failed name resolution, HostResolutionError included

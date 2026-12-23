@@ -327,6 +327,22 @@ def read_headers(sock):
     return data
 
 
+def answering_handler(raw, after="close"):
+    """A server handler that answers every request with the raw response.
+    Then it closes the connection (``after="close"``) or keeps it open
+    without sending more (``"stall"``) until the returned event is set.
+    Returns the handler and the event."""
+    release = gevent.event.Event()
+
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(raw)
+        if after == "stall":
+            release.wait(5)
+
+    return handler, release
+
+
 def recording_app(bodies, *responses):
     """WSGI app which records the request bodies and answers with the given
     ``(status, body)`` responses in turn, the last one for all further

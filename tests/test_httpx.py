@@ -23,7 +23,14 @@ from geventhttpclient.httpx import (
     TooManyRedirects,
 )
 from geventhttpclient.useragent import UserAgent
-from tests.common import LISTENER, dead_port_url, read_headers, server, wsgiserver
+from tests.common import (
+    LISTENER,
+    answering_handler,
+    dead_port_url,
+    read_headers,
+    server,
+    wsgiserver,
+)
 
 BASE = f"http://127.0.0.1:{LISTENER[1]}"
 
@@ -503,8 +510,8 @@ _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
         ("GET", lambda: f"https://127.0.0.1:{LISTENER[1]}/", _TIMEOUTS, ConnectTimeout),
         ("GET", lambda: BASE, _TIMEOUTS, ReadTimeout),
         ("POST", lambda: BASE, _TIMEOUTS, ReadTimeout),
-        ("GET", lambda: f"127.0.0.1:{LISTENER[1]}/", {}, InvalidURL),
-        ("GET", lambda: f"ftp://127.0.0.1:{LISTENER[1]}/", {}, InvalidURL),
+        ("GET", lambda: f"127.0.0.1:{LISTENER[1]}/", {}, httpx.UnsupportedProtocol),
+        ("GET", lambda: f"ftp://127.0.0.1:{LISTENER[1]}/", {}, httpx.UnsupportedProtocol),
         ("GET", lambda: "http://127.0.0.1:99999/", {}, InvalidURL),
         # an IPv6 address has no IPv4 address to resolve to
         ("GET", lambda: f"http://[::1]:{LISTENER[1]}/", {"disable_ipv6": True}, ConnectError),
@@ -524,9 +531,43 @@ def test_engine_errors_are_translated(method, make_url, client_kwargs, expected)
     release = gevent.event.Event()
 
     with server(lambda sock, addr: release.wait(5)):
-        with Client(**client_kwargs) as client, pytest.raises(expected):
+        with Client(**client_kwargs) as client, pytest.raises(expected) as raised:
             client.request(method, make_url())
         release.set()
+    assert type(raised.value) is expected
+
+
+def _get(client):
+    return client.get(BASE)
+
+
+@pytest.mark.parametrize(
+    ("raw", "after", "access", "expected", "cause"),
+    [
+        (
+            b"HTTP/1.1 302 Found\r\nLocation: ftp://127.0.0.1/\r\nContent-Length: 0\r\n\r\n",
+            "close",
+            _get,
+            httpx.UnsupportedProtocol,
+            errors.UnsupportedRedirectSchemeError,
+        ),
+    ],
+    ids=["redirect-to-ftp"],
+)
+def test_answer_errors_are_translated(raw, after, access, expected, cause):
+    """The error of the engine is the __cause__."""
+    handler, release = answering_handler(raw, after)
+    with (
+        server(handler),
+        Client(network_timeout=0.1, max_retries=0, follow_redirects=True) as client,
+        gevent.Timeout(5),
+    ):
+        with pytest.raises(expected) as raised:
+            access(client)
+        release.set()
+    error = raised.value
+    assert type(error) is expected
+    assert type(error.__cause__) is cause
 
 
 @pytest.mark.parametrize(
