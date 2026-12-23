@@ -238,17 +238,18 @@ class Response(RequestsResponse):
     def num_bytes_downloaded(self) -> int:
         return self._num_bytes_downloaded
 
+    # every body access goes through read() or readline(), so counting there
+    # covers .content and all iterators, in received (still encoded) bytes
+    # like httpx
+
     def read(self, n: int | None = None) -> bytes:
         data = super().read(n)
         self._num_bytes_downloaded += len(data)
         return data
 
-    @property
-    def content(self) -> bytes:
-        data = super().content
-        # super().content drains the stream regardless of how it counts; the
-        # downloaded total is the full body once .content was accessed
-        self._num_bytes_downloaded = len(data)
+    def readline(self) -> bytes:
+        data = super().readline()
+        self._num_bytes_downloaded += len(data)
         return data
 
     def iter_bytes(self, chunk_size: int = 1) -> Iterator[bytes]:

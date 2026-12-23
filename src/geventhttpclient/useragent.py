@@ -292,6 +292,7 @@ class CompatResponse:
 
     __slots__ = (
         "_cached_content",
+        "_cached_raw_content",
         "_elapsed",
         "_history",
         "_request",
@@ -305,6 +306,7 @@ class CompatResponse:
     _sent_request: str | None
     headers: Headers
     _cached_content: bytes
+    _cached_raw_content: bytes
     _elapsed: float | None
     _history: list["CompatResponse"]
 
@@ -357,7 +359,12 @@ class CompatResponse:
         return self.headers
 
     def __iter__(self) -> Iterator[bytes]:
-        return iter(self._response)
+        while chunk := self.read(self._response.block_size):
+            yield chunk
+
+    # read() and readline() are the only accesses to the body stream of the
+    # wrapped response; everything else goes through them, so subclasses can
+    # hook in there
 
     def read(self, n: int | None = None) -> bytes:
         """Read n bytes from the response body"""
@@ -370,8 +377,20 @@ class CompatResponse:
     def release(self) -> None:
         return self._response.release()
 
+    def _read_raw_content(self) -> bytes:
+        """The rest of the body as received, still content-encoded.
+
+        Read from the stream only once, so a body which fails to decode fails
+        again on the next attempt, instead of decoding to empty content.
+        """
+        try:
+            return self._cached_raw_content
+        except AttributeError:
+            self._cached_raw_content = self.read()
+            return self._cached_raw_content
+
     def unzipped(self, gzip: bool = True, br: bool = False) -> bytes:
-        bodystr = self._response.read()
+        bodystr = self._read_raw_content()
         if gzip:
             return zlib.decompress(bodystr, 16 + zlib.MAX_WBITS)
         elif br:
@@ -405,7 +424,7 @@ class CompatResponse:
         elif content_encoding == "deflate":
             ret = self.unzipped(gzip=False)
         elif content_encoding == "identity":
-            ret = self._response.read()
+            ret = self._read_raw_content()
         elif content_encoding == "br":
             ret = self.unzipped(gzip=False, br=True)
         elif content_encoding == "compress":
@@ -414,6 +433,8 @@ class CompatResponse:
             raise ValueError(f"Unknown content encoding: {content_encoding}")
 
         self.release()
+        # the decoded content supersedes the raw body
+        del self._cached_raw_content
         return ret
 
     @property
@@ -436,7 +457,8 @@ class CompatResponse:
         return self.content
 
     def json(self) -> Any:
-        return jsonlib.load(self)
+        # the decoded and cached content, not the raw stream
+        return jsonlib.loads(self.content)
 
     # the stuff only for urllib3
 

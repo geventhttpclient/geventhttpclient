@@ -1,3 +1,4 @@
+import gzip
 import traceback
 import urllib.request
 from email.message import Message
@@ -611,6 +612,22 @@ def test_brotli_response():
         resp = UserAgent().urlopen(LISTENER_URL, params={"path": "/"})
         assert resp.status_code == 200
         assert resp.content == b"https://github.com/gwik/geventhttpclient"
+
+
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+@pytest.mark.parametrize("content_first", [False, True], ids=["json-only", "content-first"])
+def test_json_decodes_the_cached_content(encoding, content_first):
+    body = b'{"ok": true}'
+
+    def app(env, start_response):
+        start_response("200 OK", [("Content-Encoding", encoding)])
+        return [gzip.compress(body) if encoding == "gzip" else body]
+
+    with wsgiserver(app):
+        response = UserAgent().urlopen(LISTENER_URL)
+        if content_first:
+            assert response.content == body
+        assert response.json() == {"ok": True}
 
 
 @pytest.mark.network
