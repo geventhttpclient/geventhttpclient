@@ -201,7 +201,7 @@ class RequestsResponse(useragent.CompatResponse):
     def _iter_content_bytes(self, chunk_size: int) -> Iterator[bytes]:
         chunk_size = max(int(chunk_size), 1)
         while True:
-            chunk = self._response.read(chunk_size)
+            chunk = self.read(chunk_size)
             if not chunk:
                 return
             yield chunk
@@ -216,7 +216,7 @@ class RequestsResponse(useragent.CompatResponse):
         chunk_size = max(int(chunk_size), 1)
         decoder = _getincrementaldecoder(self.encoding or "utf-8")(errors="replace")
         while True:
-            chunk = self._response.read(chunk_size)
+            chunk = self.read(chunk_size)
             if not chunk:
                 return
             yield decoder.decode(chunk)

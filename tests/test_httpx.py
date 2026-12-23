@@ -1,6 +1,7 @@
 """Tests for the httpx-compatible interface in geventhttpclient.httpx."""
 
 import base64
+import gzip
 from datetime import timedelta
 
 import pytest
@@ -141,6 +142,51 @@ def test_iter_bytes_and_iter_text():
 
         fresh = client.request("GET", f"{BASE}/target")
         assert "".join(fresh.iter_text(2)) == "done"
+
+
+_GZIPPED_LINES = gzip.compress(b"line1\r\nline2\r\n")
+
+
+def _read_all_lines(response):
+    while response.readline():
+        pass
+
+
+@pytest.mark.parametrize(
+    "consume",
+    [
+        lambda response: response.read(),
+        lambda response: response.read(3) + response.read(),
+        lambda response: response.content,
+        lambda response: list(response.iter_bytes(4)),
+        lambda response: list(response.iter_raw(4)),
+        lambda response: list(response.iter_text(4)),
+        lambda response: list(response.iter_lines()),
+        list,
+        _read_all_lines,
+    ],
+    ids=[
+        "read",
+        "partial-read",
+        "content",
+        "iter_bytes",
+        "iter_raw",
+        "iter_text",
+        "iter_lines",
+        "iteration",
+        "readline",
+    ],
+)
+def test_num_bytes_downloaded_counts_the_received_body(consume):
+    def gzip_app(environ, start_response):
+        start_response("200 OK", [("Content-Encoding", "gzip")])
+        return [_GZIPPED_LINES]
+
+    with wsgiserver(gzip_app), Client() as client:
+        response = client.get(f"{BASE}/")
+        consume(response)
+    # httpx counts the bytes as received, before decoding
+    assert response.num_bytes_downloaded == len(_GZIPPED_LINES)
 
 
 def test_stream_context_closes_response():

@@ -158,6 +158,21 @@ def test_readline():
         assert [x["index"] for x in lines] == [x for x in range(100)]
 
 
+@pytest.mark.parametrize("sep", [b"\r\n", b"\n"])
+@pytest.mark.parametrize("block_size", [1, 1024])
+def test_readline_returns_the_last_line_without_separator(sep, block_size):
+    body = b"line" + sep + b"partial"
+
+    def handler(sock, addr):
+        sock.recv(1024)
+        sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+
+    with server(handler):
+        response = HTTPClient(*LISTENER, block_size=block_size).get("/")
+        lines = [response.readline(sep) for _ in range(3)]
+    assert lines == [b"line" + sep, b"partial", b""]
+
+
 def chunks_iter(sock, addr):
     sock.recv(1024)
     sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789")

@@ -274,7 +274,11 @@ class HTTPSocketResponse(HTTPResponse):
             else:
                 cursor = 0
             if self.message_complete:
-                return b""
+                # the last line may lack the separator; like io readline(),
+                # return it instead of dropping it
+                line = copy(self._body_buffer)
+                del self._body_buffer[:]
+                return line
             sock = self._sock
             if sock is None:
                 raise HTTPConnectionClosed("connection closed.")
