@@ -56,12 +56,10 @@ class ClientPool:
             self.queue.put(client)
 
     def close(self) -> None:
-        # iterating over a gevent queue waits for further items
-        while True:
-            try:
-                client = self.queue.get_nowait()
-            except gevent.queue.Empty:
-                break
+        # close the connections of the idle clients, but keep them in the
+        # pool: like httplib2.Http, the pool stays usable after close().
+        # Iterating over the gevent queue itself would wait for more items.
+        for client in list(self.queue.queue):
             client.close()
 
 
