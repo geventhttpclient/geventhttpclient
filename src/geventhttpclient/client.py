@@ -15,6 +15,7 @@ from geventhttpclient.header import (
     Headers,
     HeadersDataType,
     check_header_values,
+    filter_invalid_fields,
     format_header_value,
 )
 from geventhttpclient.response import (
@@ -263,6 +264,14 @@ class _ExpectContinueProbe(HTTPResponse):
 
 
 class HTTPClient:
+    """A client for one host and port, with a pool of connections to it.
+
+    The ``headers`` given to the constructor are sent with every request, on
+    top of ``DEFAULT_HEADERS``; a header whose value is ``None`` there leaves
+    the default header of that name out. In the headers of a single request a
+    ``None`` value raises a TypeError.
+    """
+
     HTTP_11 = "HTTP/1.1"
     HTTP_10 = "HTTP/1.0"
 
@@ -321,7 +330,7 @@ class HTTPClient:
             ssl_options = ssl_options.copy() if ssl_options else {}
         if ssl_options is not None:
             if ssl_context_factory is not None:
-                requested_hostname = headers.get("host", self.host)
+                requested_hostname = headers.get("host") or self.host
                 ssl_options.setdefault("server_hostname", requested_hostname)
             self.ssl = True
             if not self.port:
@@ -365,13 +374,11 @@ class HTTPClient:
             )
         self.version = version
         self.headers_type = headers_type
-        self.default_headers = headers_type()
-        self.default_headers.update(self.DEFAULT_HEADERS)
-        if headers:
-            # only the headers of a request are checked, not the ones of a
-            # response
-            check_header_values(headers)
-        self.default_headers.update(headers)
+        default_headers = headers_type()
+        default_headers.update(self.DEFAULT_HEADERS)
+        default_headers.update(headers)
+        # a None value leaves the default header of that name out
+        self.default_headers = filter_invalid_fields(default_headers)
         self.block_size = block_size
 
         scheme = PROTO_HTTPS if self.ssl else PROTO_HTTP

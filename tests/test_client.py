@@ -1264,9 +1264,13 @@ def test_broken_connection_after_full_send_is_retried_for_get():
 # ---------------------------------------------------------------------------
 
 
-def test_client_rejects_a_none_default_header_value():
-    with pytest.raises(TypeError):
-        HTTPClient(*LISTENER, headers={"X-None": None})
+@pytest.mark.parametrize("field", ["User-Agent", "X-None"], ids=["default-header", "other-header"])
+def test_client_leaves_out_a_none_default_header(field):
+    with header_echo_server() as received:
+        client = HTTPClient(*LISTENER, headers={field: None})
+        client.get("/")
+        client.close()
+    assert field.lower() not in received[0].headers
 
 
 def test_request_head_rejects_a_none_header_value():
