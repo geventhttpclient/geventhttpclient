@@ -446,6 +446,9 @@ class HTTPClient:
 
         while True:
             sock = self._connection_pool.get_socket()
+            # bytes of the final response received while waiting for a
+            # 100 Continue
+            pre_buffered = b""
             try:
                 # the request head speaks latin-1, like the response header
                 # decoding and http.client; characters outside latin-1 fail
@@ -456,52 +459,21 @@ class HTTPClient:
                     try:
                         remainder, final_data = self._wait_for_continue_response(sock, method)
                     except HTTPConnectionClosed:
-                        # no response object was created, release the socket
-                        self._connection_pool.release_socket(sock)
                         if attempts_left > 0:
+                            # no response object was created, release the socket
+                            self._connection_pool.release_socket(sock)
                             attempts_left -= 1
                             continue
                         raise
                     if final_data is not None:
                         # the server rejected the request without an interim
                         # response, return it and do not send the body
-                        try:
-                            response = HTTPSocketPoolResponse(
-                                sock,
-                                self._connection_pool,
-                                block_size=self.block_size,
-                                method=method.upper(),
-                                headers_type=self.headers_type,
-                                pre_buffered=final_data,
-                            )
-                        except HTTPConnectionClosed:
-                            # connection is released by the response itself
-                            if attempts_left > 0 and _may_retry_after_send_error(method):
-                                attempts_left -= 1
-                                continue
-                            raise
-                        response._sent_request = request
-                        return response
-                    self._send_body_after_continue(sock, body, chunked)
-                    assert remainder is not None
-                    try:
-                        response = HTTPSocketPoolResponse(
-                            sock,
-                            self._connection_pool,
-                            block_size=self.block_size,
-                            method=method.upper(),
-                            headers_type=self.headers_type,
-                            pre_buffered=remainder,
-                        )
-                    except HTTPConnectionClosed:
-                        # connection is released by the response itself
-                        if attempts_left > 0 and _may_retry_after_send_error(method):
-                            attempts_left -= 1
-                            continue
-                        raise
-                    response._sent_request = request
-                    return response
-                if chunked:
+                        pre_buffered = final_data
+                    else:
+                        self._send_body_after_continue(sock, body, chunked)
+                        assert remainder is not None
+                        pre_buffered = remainder
+                elif chunked:
                     # Note: on retry, file-like/iterable bodies continue
                     # from their current position or are exhausted, same
                     # as with `sendfile` before.
@@ -547,6 +519,12 @@ class HTTPClient:
                 else:
                     response._sent_request = request
                     return response
+            except BaseException:
+                # Anything else that interrupts the sending, like an error in
+                # the body iterable, a gevent.Timeout or a killed greenlet.
+                # Without a response object nobody else gives the socket back.
+                self._connection_pool.release_socket(sock)
+                raise
 
             try:
                 response = HTTPSocketPoolResponse(
@@ -555,6 +533,7 @@ class HTTPClient:
                     block_size=self.block_size,
                     method=method.upper(),
                     headers_type=self.headers_type,
+                    pre_buffered=pre_buffered,
                 )
             except HTTPConnectionClosed:
                 # connection is released by the response itself; the request
