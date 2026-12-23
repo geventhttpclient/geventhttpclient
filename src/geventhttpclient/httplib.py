@@ -133,7 +133,7 @@ class HTTPResponse(response.HTTPSocketResponse):
         pass
 
     def flush(self) -> None:
-        self._body_buffer.clear()
+        """Do nothing, a response has no write buffer to flush."""
 
     def readable(self) -> bool:
         return True

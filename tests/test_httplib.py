@@ -68,6 +68,7 @@ def test_success_response():
         assert response.should_keep_alive()
         assert response.message_complete
         assert not response.should_close()
+        response.flush()
         assert response.read().decode() == "Hello World!"
         assert response.content_length == 12
 
