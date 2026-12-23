@@ -2,6 +2,11 @@ name: Tests
 
 on: [push, pull_request]
 
+# A new push to a pull request cancels its runs still in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   mypy:
     name: mypy
@@ -33,7 +38,6 @@ jobs:
           # Windows ARM64 disabled: the windows-11-arm runner is chronically
           # flaky (spurious test timeouts and socket permission errors on
           # otherwise green runs). Re-enable once the runner is stable.
-          - {name: Mac, python: '3.15', os: macos-latest}
           - {name: '3.15', python: '3.15', os: ubuntu-latest}
           - {name: '3.14', python: '3.14', os: ubuntu-latest}
           - {name: '3.13', python: '3.13', os: ubuntu-latest}
@@ -49,6 +53,26 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python }}
+          enable-cache: true
+      - name: Install project and dependencies
+        run: uv sync
+      - name: Run tests
+        run: uv run pytest
+
+  # Hosted macOS runners are scarce, so macOS runs only for pushes to master.
+  tests-mac:
+    name: Mac
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.15'
           enable-cache: true
       - name: Install project and dependencies
         run: uv sync
