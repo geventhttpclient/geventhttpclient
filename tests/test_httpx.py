@@ -286,6 +286,32 @@ def test_module_functions_share_no_cookies(read):
         assert read(BASE) == b""
 
 
+def _request_with_get(url, **kw):
+    response = httpx.get(url, **kw)
+    return response.status_code, len(response.history)
+
+
+def _request_with_stream(url, **kw):
+    with httpx.stream("GET", url, **kw) as response:
+        return response.status_code, len(response.history)
+
+
+@pytest.mark.parametrize("call", [_request_with_get, _request_with_stream], ids=["get", "stream"])
+@pytest.mark.parametrize(
+    ("kw", "expected"),
+    [
+        ({}, (301, 0)),
+        ({"follow_redirects": False}, (301, 0)),
+        ({"follow_redirects": True}, (200, 1)),
+    ],
+    ids=["default", "off", "on"],
+)
+def test_module_functions_follow_redirects_only_when_asked(call, kw, expected):
+    """Like in httpx, the module level functions do not follow redirects by default."""
+    with wsgiserver(app), gevent.Timeout(3):
+        assert call(f"{BASE}/redirect", **kw) == expected
+
+
 def test_per_request_options_not_supported():
     with wsgiserver(app), Client() as client:
         for kw in ({"cookies": {}}, {"timeout": 5}, {"auth": ("a", "b")}):

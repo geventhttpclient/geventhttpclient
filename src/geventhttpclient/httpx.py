@@ -505,8 +505,9 @@ class Client(Session):
 
 def request(method: str, url: str, **kw: Any) -> Response:
     """Send a request with a client of its own, like httpx: nothing, cookies
-    included, is shared with other calls."""
-    with Client(follow_redirects=True) as client:
+    included, is shared with other calls, and redirects are followed only
+    with ``follow_redirects=True``."""
+    with Client() as client:
         return client.request(method, url, **kw)
 
 
@@ -541,6 +542,7 @@ def options(url: str, **kw: Any) -> Response:
 @contextmanager
 def stream(method: str, url: str, **kw: Any) -> Iterator[Response]:
     """Stream a response with a client of its own, closed together with the
-    response when the context exits."""
-    with Client(follow_redirects=True) as client, client.stream(method, url, **kw) as response:
+    response when the context exits. Redirects are followed only with
+    ``follow_redirects=True``, like in httpx."""
+    with Client() as client, client.stream(method, url, **kw) as response:
         yield response
