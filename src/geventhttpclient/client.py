@@ -449,6 +449,7 @@ class HTTPClient:
             # bytes of the final response received while waiting for a
             # 100 Continue
             pre_buffered = b""
+            send_broken = False
             try:
                 # the request head speaks latin-1, like the response header
                 # decoding and http.client; characters outside latin-1 fail
@@ -505,27 +506,9 @@ class HTTPClient:
                 # The connection broke while the request was being sent. The
                 # server may have rejected the request early (e.g. 401/403 on
                 # a huge body) and already sent its response before closing
-                # the connection. Try to retrieve that response instead of
-                # hiding it behind the socket error. The response releases the
-                # socket itself in both the success and the error case.
-                try:
-                    response = HTTPSocketPoolResponse(
-                        sock,
-                        self._connection_pool,
-                        block_size=self.block_size,
-                        method=method.upper(),
-                        headers_type=self.headers_type,
-                        pre_buffered=pre_buffered,
-                    )
-                except (gevent.socket.error, HTTPParseError):
-                    # no pending (valid) response, socket is released already
-                    if attempts_left > 0 and _may_retry_after_send_error(method):
-                        attempts_left -= 1
-                        continue
-                    raise
-                else:
-                    response._sent_request = request
-                    return response
+                # the connection. Try to retrieve that response below instead
+                # of hiding it behind the socket error.
+                send_broken = True
             except BaseException:
                 # Anything else that interrupts the sending, like an error in
                 # the body iterable, a gevent.Timeout or a killed greenlet.
@@ -533,6 +516,12 @@ class HTTPClient:
                 self._connection_pool.release_socket(sock)
                 raise
 
+            # After a broken send, any socket or parse error means there is no
+            # (valid) response pending. After a complete send, only a closed
+            # connection is worth another attempt.
+            retryable_errors: tuple[type[BaseException], ...] = (
+                (gevent.socket.error, HTTPParseError) if send_broken else (HTTPConnectionClosed,)
+            )
             try:
                 response = HTTPSocketPoolResponse(
                     sock,
@@ -542,10 +531,10 @@ class HTTPClient:
                     headers_type=self.headers_type,
                     pre_buffered=pre_buffered,
                 )
-            except HTTPConnectionClosed:
-                # connection is released by the response itself; the request
-                # was sent in full, so the server may have processed it and
-                # the same RFC 9112 section 9.2.2 limit applies
+            except retryable_errors:
+                # the response releases the socket itself also on errors; the
+                # server may have processed the request already, so the RFC
+                # 9112 section 9.2.2 limit applies
                 if attempts_left > 0 and _may_retry_after_send_error(method):
                     attempts_left -= 1
                     continue
