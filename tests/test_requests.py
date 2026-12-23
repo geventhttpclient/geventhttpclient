@@ -478,10 +478,17 @@ from tests.common import wsgiserver as _wsgiserver_httpx
 _BASE_HTTPX = f"http://127.0.0.1:{_LISTENER[1]}"
 
 
+_REDIRECT_STATUS = {
+    "/redirect": "301 Moved Permanently",
+    "/see-other": "303 See Other",
+    "/temporary-redirect": "307 Temporary Redirect",
+}
+
+
 def _shared_app(environ, start_response):
     path = environ["PATH_INFO"]
-    if path == "/redirect":
-        start_response("301 Moved Permanently", [("Location", "/target")])
+    if path in _REDIRECT_STATUS:
+        start_response(_REDIRECT_STATUS[path], [("Location", "/target")])
         return [b"moved"]
     if path == "/target":
         start_response(
@@ -512,6 +519,21 @@ def test_history_captures_the_redirect_chain():
     assert response.status_code == 200
     assert len(response.history) == 1
     assert response.history[0].status_code == 301
+
+
+@pytest.mark.parametrize(
+    ("path", "final_method", "final_body"),
+    [("/see-other", "GET", None), ("/temporary-redirect", "POST", b"a=1")],
+)
+def test_history_responses_keep_their_own_request(path, final_method, final_body):
+    with _wsgiserver_httpx(_shared_app), _Session() as session:
+        response = session.post(f"{_BASE_HTTPX}{path}", data=b"a=1")
+    (first,) = response.history
+    assert (first.url, first.request.method) == (f"{_BASE_HTTPX}{path}", "POST")
+    assert first.request.body == b"a=1"
+    assert "content-type" in first.request.headers
+    assert (response.url, response.request.method) == (f"{_BASE_HTTPX}/target", final_method)
+    assert response.request.body == final_body
 
 
 def test_elapsed_is_a_timedelta():

@@ -1,4 +1,5 @@
 import binascii
+import copy
 import errno
 import json as jsonlib
 import os
@@ -212,6 +213,13 @@ class CompatRequest(urllib.request.Request):
         # the base class merges the raw dict internals of Headers, which would
         # leak the lowercased keys and the internal tuples
         return list(self.headers.items())
+
+    def _snapshot(self) -> Self:
+        """A copy which is not affected by later redirects."""
+        snapshot = copy.copy(self)
+        if self.headers is not None:
+            snapshot.headers = self.headers.copy()
+        return snapshot
 
     def _drop_payload(self) -> None:
         if self.method != "HEAD":
@@ -739,6 +747,9 @@ class UserAgent:
                     and resp.status_code in self.redirect_response_codes
                     and redirection
                 ):
+                    # the redirect below modifies the request in place, the
+                    # response keeps the request it belongs to
+                    resp._request = req._snapshot()
                     history.append(resp)
                     resp.release()
                     try:
