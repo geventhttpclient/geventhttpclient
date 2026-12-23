@@ -5,6 +5,7 @@ import zlib
 from email.message import Message
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from io import BytesIO, StringIO
+from types import MappingProxyType
 
 import brotli
 import gevent.event
@@ -146,6 +147,29 @@ def test_dict_post_with_content_type():
     payload = {"foo": "bar"}
     with wsgiserver(set_cookie()):  # lazy. I just want to see that we dont crash making the request
         resp = UserAgent().urlopen(LISTENER_URL, method="POST", payload=payload, headers=headers)
+        assert resp.status_code == 200
+
+
+_FORM_DATA_CASES = [
+    ({"a": "1", "b": "2"}, b"a=1&b=2"),
+    (MappingProxyType({"a": "1", "b": "2"}), b"a=1&b=2"),
+    ([("a", "1"), ("a", "2")], b"a=1&a=2"),
+    ((("a", "1"), ("b", "2")), b"a=1&b=2"),
+]
+
+
+@pytest.mark.parametrize(
+    ("payload", "body"),
+    _FORM_DATA_CASES,
+    ids=["dict", "mapping", "list-of-pairs", "tuple-of-pairs"],
+)
+def test_form_data_post(payload, body):
+    headers = {
+        "Content-Length": str(len(body)),
+        "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+    }
+    with wsgiserver(check_upload(body, headers)), gevent.Timeout(3):
+        resp = UserAgent().urlopen(LISTENER_URL, method="POST", payload=payload)
         assert resp.status_code == 200
 
 
