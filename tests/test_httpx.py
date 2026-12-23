@@ -179,37 +179,30 @@ def _encoded_text_app(environ, start_response):
 
 
 # each iterator, with what it yields joined into the text of the body
-_DECODED_ITERATORS = {
+_ITERATORS = {
+    "iter_content": lambda r: b"".join(r.iter_content(3)).decode(),
     "iter_content-decoded": lambda r: "".join(r.iter_content(3, decode_unicode=True)),
+    "iter_bytes": lambda r: b"".join(r.iter_bytes(3)).decode(),
     "iter_text": lambda r: "".join(r.iter_text(3)),
     "iter_lines": lambda r: "".join(line.decode() + "\n" for line in r.iter_lines(3)),
     "iter_lines-decoded": lambda r: "".join(
         line + "\n" for line in r.iter_lines(3, decode_unicode=True)
     ),
-}
-_BYTES_ITERATORS = {
-    "iter_content": lambda r: b"".join(r.iter_content(3)).decode(),
-    "iter_bytes": lambda r: b"".join(r.iter_bytes(3)).decode(),
     "iteration": lambda r: b"".join(r).decode(),
 }
-_ALL_ITERATORS = {**_DECODED_ITERATORS, **_BYTES_ITERATORS}
 
 
+@pytest.mark.parametrize("content_first", [False, True], ids=["streamed", "after-content"])
 @pytest.mark.parametrize("encoding", list(_CONTENT_ENCODINGS))
-@pytest.mark.parametrize("iterate", list(_DECODED_ITERATORS.values()), ids=list(_DECODED_ITERATORS))
-def test_decoded_iterators_undo_the_content_encoding(iterate, encoding):
+@pytest.mark.parametrize("iterate", list(_ITERATORS.values()), ids=list(_ITERATORS))
+def test_iterators_undo_the_content_encoding(iterate, encoding, content_first):
+    """The same decoded body, streamed chunk by chunk or served from the
+    content, which lets the iterators run more than once."""
     with wsgiserver(_encoded_text_app), Client() as client:
         response = client.get(f"{BASE}/{encoding}")
-        assert iterate(response) == _TEXT
-
-
-@pytest.mark.parametrize("encoding", ["identity", "gzip"])
-@pytest.mark.parametrize("iterate", list(_ALL_ITERATORS.values()), ids=list(_ALL_ITERATORS))
-def test_iterators_after_content_serve_the_content(iterate, encoding):
-    with wsgiserver(_encoded_text_app), Client() as client:
-        response = client.get(f"{BASE}/{encoding}")
-        assert response.content == _TEXT.encode()
-        assert iterate(response) == _TEXT
+        if content_first:
+            assert response.content == _TEXT.encode()
+            assert iterate(response) == _TEXT
         assert iterate(response) == _TEXT
 
 

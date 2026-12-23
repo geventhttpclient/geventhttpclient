@@ -210,11 +210,11 @@ class RequestsResponse(useragent.CompatResponse):
     ) -> Iterator[bytes | str]:
         """Iterate over the body in chunks of ``chunk_size`` bytes.
 
-        Once the content was read, the chunks are slices of it. Otherwise byte
-        chunks are the body as received, still content-encoded, unlike in
-        requests. With ``decode_unicode=True`` the Content-Encoding is undone
-        and the chunks are decoded with the charset of the Content-Type
-        header, falling back to utf-8.
+        The Content-Encoding is undone, like in requests: once the content
+        was read, the chunks are slices of it, otherwise they are decoded from
+        chunks of ``chunk_size`` received bytes and their size varies. With
+        ``decode_unicode=True`` the chunks are also decoded to str with the
+        charset of the Content-Type header, falling back to utf-8.
 
         The body is read from the stream without being kept: a second
         iteration and ``.content`` afterwards raise StreamConsumedError,
@@ -225,7 +225,7 @@ class RequestsResponse(useragent.CompatResponse):
         return self._iter_content_bytes(chunk_size)
 
     def _iter_content_bytes(self, chunk_size: int) -> Iterator[bytes]:
-        return self._iter_body(max(int(chunk_size), 1))
+        return self._iter_decoded(max(int(chunk_size), 1))
 
     def _iter_content_decoded(self, chunk_size: int, encoding: str | None = None) -> Iterator[str]:
         """Decoded variant of ``iter_content``, with the charset ``encoding``

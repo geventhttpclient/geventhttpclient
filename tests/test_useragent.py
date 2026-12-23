@@ -958,6 +958,21 @@ def test_download_retry_does_not_duplicate_resumed_data(tmp_path):
     assert path.read_bytes() == b"0123456789"
 
 
+def test_download_writes_the_body_as_received(tmp_path):
+    """A resumed download continues the bytes as received, so they are not
+    decoded."""
+    body = gzip.compress(b"0123456789")
+
+    def app(env, start_response):
+        start_response("200 OK", [("Content-Encoding", "gzip")])
+        return [body]
+
+    path = tmp_path / "download.gz"
+    with wsgiserver(app), gevent.Timeout(3):
+        UserAgent().download(LISTENER_URL, path, chunk_size=4)
+    assert path.read_bytes() == body
+
+
 def test_download_raises_retries_exceeded(tmp_path):
     def handler(sock, addr):
         sock.recv(4096)

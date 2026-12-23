@@ -424,7 +424,9 @@ class CompatResponse:
         return self.headers
 
     def __iter__(self) -> Iterator[bytes]:
-        return self._iter_body(self._response.block_size)
+        """Iterate over the body with its Content-Encoding undone, block_size
+        bytes at a time."""
+        return self._iter_decoded(self._response.block_size)
 
     # read() and readline() are the only accesses to the body stream of the
     # wrapped response; the iterators, .content and the hooks of subclasses,
@@ -457,20 +459,11 @@ class CompatResponse:
         while chunk := self.read(chunk_size):
             yield chunk
 
-    def _iter_body(self, chunk_size: int) -> Iterator[bytes]:
-        """Iterate over the body in chunks of chunk_size bytes: the cached
-        content once it was read, else the body as received."""
-        try:
-            content = self._cached_content
-        except AttributeError:
-            yield from self._iter_received(chunk_size)
-        else:
-            yield from _iter_slices(content, chunk_size)
-
     def _iter_decoded(self, chunk_size: int) -> Iterator[bytes]:
-        """Iterate over the body with its Content-Encoding undone: the cached
-        content once it was read, else the body decoded from chunks of
-        chunk_size received bytes."""
+        """Iterate over the body with its Content-Encoding undone: slices of
+        chunk_size bytes of the cached content once it was read, else the body
+        decoded chunk by chunk from chunks of chunk_size received bytes,
+        without buffering it."""
         try:
             content = self._cached_content
         except AttributeError:

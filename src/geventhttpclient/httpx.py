@@ -285,12 +285,8 @@ class Response(RequestsResponse):
         return data
 
     def iter_bytes(self, chunk_size: int = 1) -> Iterator[bytes]:
-        """Iterate over the body in chunks of raw (still compressed) bytes,
-        or of the content once it was read.
-
-        httpx iterates *uncompressed* bytes here; we stream the payload as
-        received.
-        """
+        """Iterate over the body with its Content-Encoding undone, like httpx;
+        :meth:`iter_raw` iterates over the bytes as received."""
         return self._iter_content_bytes(chunk_size)
 
     def iter_raw(self, chunk_size: int = 1) -> Iterator[bytes]:
