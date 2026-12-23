@@ -312,10 +312,12 @@ root as well:
 - `ConnectTimeoutError` (a `TimeoutError`): connecting, including a proxy tunnel and the TLS
   handshake, timed out
 - `InvalidURL`: a URL holds an invalid percent-escape sequence
-- `ConnectionError` (not the builtin of the same name): raised by `UserAgent` and `Session`;
-  carries the `url`
+- `RequestError`: raised by `UserAgent` and `Session`; carries the `url`
   - `RetriesExceeded`, `BadStatusCode`, `EmptyResponse`, `UnrewoundBodyError`,
     `UnsupportedRedirectSchemeError`
+
+`ConnectionError` is a deprecated alias of `RequestError`; it warns on use and is not part of
+`from geventhttpclient import *`, so it does not shadow the builtin `ConnectionError`.
 
 The modules that defined them before, like `geventhttpclient.useragent`, still export them. The
 shims keep their stdlib-mirroring exceptions: `geventhttpclient.httpx` has the httpx hierarchy and

@@ -6,6 +6,7 @@ The surfaces that mirror another library keep the exceptions of that library
 in their own module: ``geventhttpclient.httpx`` and ``geventhttpclient.httplib``.
 """
 
+import warnings
 from typing import TYPE_CHECKING, Any
 
 from geventhttpclient._parser import HTTPParseError
@@ -17,12 +18,12 @@ if TYPE_CHECKING:
 __all__ = [
     "BadStatusCode",
     "ConnectTimeoutError",
-    "ConnectionError",
     "EmptyResponse",
     "HTTPConnectionClosed",
     "HTTPParseError",
     "HTTPProtocolViolationError",
     "InvalidURL",
+    "RequestError",
     "RetriesExceeded",
     "UnrewoundBodyError",
     "UnsupportedRedirectSchemeError",
@@ -46,7 +47,7 @@ class InvalidURL(Exception):
     pass
 
 
-class ConnectionError(Exception):
+class RequestError(Exception):
     url: "str | URL | None"
     text: str
     kw_text: str
@@ -79,11 +80,11 @@ class ConnectionError(Exception):
         return repr_str
 
 
-class RetriesExceeded(ConnectionError):
+class RetriesExceeded(RequestError):
     pass
 
 
-class BadStatusCode(ConnectionError):
+class BadStatusCode(RequestError):
     # populated by raise_for_status() and the urlopen status check: the
     # failing status code plus the response/request that caused it.
     # The annotations are only for documentation; mypy cannot see
@@ -94,13 +95,34 @@ class BadStatusCode(ConnectionError):
     request: "CompatRequest | None"
 
 
-class EmptyResponse(ConnectionError):
+class EmptyResponse(RequestError):
     pass
 
 
-class UnrewoundBodyError(ConnectionError):
+class UnrewoundBodyError(RequestError):
     pass
 
 
-class UnsupportedRedirectSchemeError(ConnectionError):
+class UnsupportedRedirectSchemeError(RequestError):
     pass
+
+
+def _resolve_deprecated_name(module_name: str, name: str) -> type[RequestError]:
+    """Return the class a deprecated name in module_name stands for, with a
+    DeprecationWarning, or raise the AttributeError of a missing attribute.
+
+    Called by the module level __getattr__ of the modules that exported the old
+    name, so that only using the name warns, not importing the module.
+    """
+    if name == "ConnectionError":
+        warnings.warn(
+            f"{module_name}.ConnectionError is deprecated, use RequestError",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        return RequestError
+    raise AttributeError(f"module {module_name!r} has no attribute {name!r}")
+
+
+def __getattr__(name: str) -> type[RequestError]:
+    return _resolve_deprecated_name(__name__, name)

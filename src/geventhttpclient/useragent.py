@@ -25,13 +25,14 @@ from geventhttpclient.client import (
     is_idempotent,
 )
 from geventhttpclient.errors import BadStatusCode as BadStatusCode  # noqa: PLC0414
-from geventhttpclient.errors import ConnectionError as ConnectionError  # noqa: PLC0414
 from geventhttpclient.errors import EmptyResponse as EmptyResponse  # noqa: PLC0414
+from geventhttpclient.errors import RequestError as RequestError  # noqa: PLC0414
 from geventhttpclient.errors import RetriesExceeded as RetriesExceeded  # noqa: PLC0414
 from geventhttpclient.errors import UnrewoundBodyError as UnrewoundBodyError  # noqa: PLC0414
 from geventhttpclient.errors import (
     UnsupportedRedirectSchemeError as UnsupportedRedirectSchemeError,  # noqa: PLC0414
 )
+from geventhttpclient.errors import _resolve_deprecated_name
 from geventhttpclient.header import (
     Headers,
     HeadersDataType,
@@ -63,6 +64,10 @@ FilesInput = Mapping[str, Any] | Iterable[tuple[str, Any]]
 # The stdlib jar, fed our own urllib.request compatible request and response
 # objects, which the stdlib annotations do not accept.
 CookieJarLike = CookieJar | None
+
+
+def __getattr__(name: str) -> type[RequestError]:
+    return _resolve_deprecated_name(__name__, name)
 
 
 class CompatRequest(urllib.request.Request):

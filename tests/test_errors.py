@@ -1,5 +1,7 @@
 import http.client
 import importlib
+import importlib.util
+import warnings
 
 import pytest
 
@@ -13,12 +15,12 @@ ERRORS = [
     ("HTTPProtocolViolationError", "response", (errors.HTTPParseError,)),
     ("ConnectTimeoutError", "connectionpool", (TimeoutError,)),
     ("InvalidURL", "url", (Exception,)),
-    ("ConnectionError", "useragent", (Exception,)),
-    ("RetriesExceeded", "useragent", (errors.ConnectionError,)),
-    ("BadStatusCode", "useragent", (errors.ConnectionError,)),
-    ("EmptyResponse", "useragent", (errors.ConnectionError,)),
-    ("UnrewoundBodyError", "useragent", (errors.ConnectionError,)),
-    ("UnsupportedRedirectSchemeError", "useragent", (errors.ConnectionError,)),
+    ("RequestError", "useragent", (Exception,)),
+    ("RetriesExceeded", "useragent", (errors.RequestError,)),
+    ("BadStatusCode", "useragent", (errors.RequestError,)),
+    ("EmptyResponse", "useragent", (errors.RequestError,)),
+    ("UnrewoundBodyError", "useragent", (errors.RequestError,)),
+    ("UnsupportedRedirectSchemeError", "useragent", (errors.RequestError,)),
 ]
 
 
@@ -32,3 +34,28 @@ def test_error_is_one_class_on_every_import_path(name, old_module, bases):
     assert getattr(geventhttpclient, name) is error
     assert getattr(importlib.import_module(f"geventhttpclient.{old_module}"), name) is error
     assert error.__bases__ == bases
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    ["geventhttpclient.errors", "geventhttpclient.useragent", "geventhttpclient"],
+    ids=["errors", "useragent", "root"],
+)
+def test_connection_error_is_a_deprecated_alias_of_request_error(module_name):
+    module = importlib.import_module(module_name)
+    with pytest.warns(
+        DeprecationWarning, match="ConnectionError is deprecated, use RequestError"
+    ) as record:
+        alias = module.ConnectionError
+    assert alias is errors.RequestError
+    assert record[0].filename == __file__
+
+    # run the code of the module again, as only its first import runs it; the
+    # copy is not registered in sys.modules
+    spec = importlib.util.spec_from_file_location(module_name, module.__file__)
+    namespace: dict[str, object] = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        exec(f"from {module_name} import *", namespace)  # noqa: S102
+    assert "ConnectionError" not in namespace

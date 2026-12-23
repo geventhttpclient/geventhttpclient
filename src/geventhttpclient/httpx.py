@@ -157,11 +157,12 @@ class InvalidURL(HTTPError):
 
 # The errors of the engine that _translate turns into the httpx hierarchy. Any
 # other error, like a ValueError for a header value or the gevent.Timeout of
-# the caller, is raised as it is.
+# the caller, is raised as it is. errors.RequestError is the base class of the
+# engine's request errors, not the httpx-named RequestError above.
 _ENGINE_ERRORS: tuple[type[Exception], ...] = (
     OSError,
     errors.HTTPParseError,
-    errors.ConnectionError,
+    errors.RequestError,
 )
 
 _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
@@ -171,6 +172,7 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
     (errors.RetriesExceeded, TransportError),
     (errors.UnrewoundBodyError, TransportError),
     (errors.UnsupportedRedirectSchemeError, TransportError),
+    # the builtin ConnectionError, an OSError such as a refused connection
     (ConnectionError, ConnectError),
 )
 

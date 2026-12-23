@@ -11,16 +11,17 @@ from geventhttpclient.auth import BasicAuth
 from geventhttpclient.client import HTTPClient
 from geventhttpclient.errors import (
     BadStatusCode,
-    ConnectionError,
     ConnectTimeoutError,
     EmptyResponse,
     HTTPConnectionClosed,
     HTTPParseError,
     HTTPProtocolViolationError,
     InvalidURL,
+    RequestError,
     RetriesExceeded,
     UnrewoundBodyError,
     UnsupportedRedirectSchemeError,
+    _resolve_deprecated_name,
 )
 from geventhttpclient.requests import Session
 from geventhttpclient.url import URL
@@ -31,13 +32,13 @@ __all__ = [
     "BadStatusCode",
     "BasicAuth",
     "ConnectTimeoutError",
-    "ConnectionError",
     "EmptyResponse",
     "HTTPClient",
     "HTTPConnectionClosed",
     "HTTPParseError",
     "HTTPProtocolViolationError",
     "InvalidURL",
+    "RequestError",
     "RetriesExceeded",
     "Session",
     "UnrewoundBodyError",
@@ -53,3 +54,7 @@ __all__ = [
     "put",
     "request",
 ]
+
+
+def __getattr__(name: str) -> type[RequestError]:
+    return _resolve_deprecated_name(__name__, name)
