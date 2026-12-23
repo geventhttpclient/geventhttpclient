@@ -159,6 +159,39 @@ class HTTPResponse(response.HTTPSocketResponse):
         # python base class calls it length
         return super().read(amt)
 
+    def readline(self, limit: int | None = -1) -> bytes:  # type: ignore[override]
+        """Return the next line of the body, ending with b"\n", at most limit bytes.
+
+        Like http.client, the generic io readline() takes a size limit, where
+        our python base class takes a separator.
+        """
+        if limit is None or limit < 0:
+            return super().readline(b"\n")
+        line = bytearray()
+        while len(line) < limit and not line.endswith(b"\n"):
+            byte = self.read(1)
+            if not byte:
+                break
+            line += byte
+        return bytes(line)
+
+    def readlines(self, hint: int | None = -1) -> list[bytes]:
+        """Return the lines of the body, stopping once they exceed hint bytes."""
+        lines = []
+        size = 0
+        for line in self:
+            lines.append(line)
+            size += len(line)
+            if hint is not None and 0 < hint <= size:
+                break
+        return lines
+
+    def __next__(self) -> bytes:
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+
     def readinto(self, b: bytearray) -> int:
         raise NotImplementedError()
 

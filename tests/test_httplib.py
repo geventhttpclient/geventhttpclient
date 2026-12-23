@@ -1,5 +1,6 @@
 import gzip
 import http.client
+import io
 import urllib.error
 import urllib.request
 
@@ -146,6 +147,26 @@ def test_msg_items_are_a_reiterable_list():
         assert first == second
         assert ("set-cookie", "foo=bar") in first
         assert ("set-cookie", "baz=bar") in first
+
+
+@pytest.mark.parametrize(
+    "read_lines",
+    [
+        lambda f: (f.readline(), f.readline(), f.readline(), f.readline()),
+        lambda f: (f.readline(1), f.readline(5), f.readline(0), f.read()),
+        list,
+        lambda f: f.readlines(),
+        lambda f: (f.readlines(3), f.read()),
+    ],
+    ids=["readline", "readline-limit", "iteration", "readlines", "readlines-hint"],
+)
+def test_lines_are_split_like_io(read_lines):
+    body = b"a\nbc\r\nd"
+    with keep_alive_server(body), gevent.Timeout(5):
+        connection = HTTPConnection(*LISTENER)
+        connection.request("GET", "/")
+        assert read_lines(connection.getresponse()) == read_lines(io.BytesIO(body))
+        connection.close()
 
 
 @pytest.mark.parametrize(
