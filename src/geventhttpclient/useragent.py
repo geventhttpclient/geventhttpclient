@@ -12,7 +12,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from datetime import timedelta
 from http.cookiejar import CookieJar
 from types import TracebackType
-from typing import IO, Any, ClassVar, Final, Literal, Never, Self, cast, overload
+from typing import IO, TYPE_CHECKING, Any, ClassVar, Final, Literal, Never, Self, cast, overload
 
 import brotli
 import gevent
@@ -66,8 +66,14 @@ FilesInput = Mapping[str, Any] | Iterable[tuple[str, Any]]
 CookieJarLike = CookieJar | None
 
 
-def __getattr__(name: str) -> type[RequestError]:
-    return _resolve_deprecated_name(__name__, name)
+if TYPE_CHECKING:
+    # the deprecated name for type checkers; a module level __getattr__
+    # would make every unknown attribute of this module look valid
+    ConnectionError = RequestError
+else:
+
+    def __getattr__(name: str) -> type[RequestError]:
+        return _resolve_deprecated_name(__name__, name)
 
 
 class CompatRequest(urllib.request.Request):

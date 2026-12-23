@@ -124,5 +124,11 @@ def _resolve_deprecated_name(module_name: str, name: str) -> type[RequestError]:
     raise AttributeError(f"module {module_name!r} has no attribute {name!r}")
 
 
-def __getattr__(name: str) -> type[RequestError]:
-    return _resolve_deprecated_name(__name__, name)
+if TYPE_CHECKING:
+    # the deprecated name for type checkers; a module level __getattr__
+    # would make every unknown attribute of this module look valid
+    ConnectionError = RequestError
+else:
+
+    def __getattr__(name: str) -> type[RequestError]:
+        return _resolve_deprecated_name(__name__, name)
