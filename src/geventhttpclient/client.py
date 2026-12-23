@@ -82,9 +82,35 @@ def _get_body_length(body: Any) -> int | None:
         return len(body)
     except TypeError:
         try:
-            return os.fstat(body.fileno()).st_size
+            size = os.fstat(body.fileno()).st_size
         except (AttributeError, OSError):
             return None
+        # a file is sent from its current position on
+        return max(size - (_get_body_position(body) or 0), 0)
+
+
+def _get_body_position(body: Any) -> int | None:
+    """The position a file is sent from, None if it is not seekable"""
+    try:
+        return body.tell()
+    except (AttributeError, OSError):
+        return None
+
+
+def _rewind_body(body: Any, position: int | None) -> bool:
+    """Prepare the body for being sent once more. Returns False if that is not
+    possible, like for a generator or a pipe."""
+    if not body or isinstance(body, (str, bytes, bytearray, memoryview)):
+        return True
+    if hasattr(body, "read"):
+        if position is None:
+            return False
+        try:
+            body.seek(position)
+        except (AttributeError, OSError):
+            return False
+        return True
+    return iter(body) is not body
 
 
 def _uses_chunked_transfer(
@@ -443,9 +469,24 @@ class HTTPClient:
         )
 
         attempts_left = self._connection_pool.size + 1
+        body_position = _get_body_position(body)
+        body_started = False
+
+        def may_resend() -> bool:
+            return (
+                attempts_left > 0
+                and _may_retry_after_send_error(method)
+                and (not body_started or _rewind_body(body, body_position))
+            )
 
         while True:
-            sock = self._connection_pool.get_socket()
+            try:
+                sock = self._connection_pool.get_socket()
+            except BaseException as e:
+                # tells UserAgent if a body which can only be read once is
+                # still complete
+                e.body_started = body_started  # type: ignore[attr-defined]
+                raise
             # bytes of the final response received while waiting for a
             # 100 Continue
             pre_buffered = b""
@@ -477,19 +518,19 @@ class HTTPClient:
                         # set before sending: a server which breaks the
                         # connection during the body may have answered already
                         pre_buffered = remainder
+                        body_started = True
                         self._send_body_after_continue(sock, body, chunked)
                 elif chunked:
-                    # Note: on retry, file-like/iterable bodies continue
-                    # from their current position or are exhausted, same
-                    # as with `sendfile` before.
                     if body:
                         sock.sendall(_request)
+                        body_started = True
                         for block in _iter_chunked(body, self.block_size):
                             sock.sendall(block)
                     else:
                         # Single write: a separate small write stalls on Nagle.
                         sock.sendall(_request + b"0\r\n\r\n")
                 elif body:
+                    body_started = True
                     if isinstance(body, bytes):
                         sock.sendall(_request + body)
                     else:
@@ -498,6 +539,7 @@ class HTTPClient:
                 else:
                     sock.sendall(_request)
             except gevent.socket.error as e:
+                e.body_started = body_started  # type: ignore[attr-defined]
                 # Windows reports a connection the server closed during the
                 # sending as ECONNABORTED (WSAECONNABORTED)
                 if e.errno not in (errno.ECONNRESET, errno.EPIPE, errno.ECONNABORTED):
@@ -535,12 +577,13 @@ class HTTPClient:
                 # the response releases the socket itself also on errors; the
                 # server may have processed the request already, so the RFC
                 # 9112 section 9.2.2 limit applies
-                if attempts_left > 0 and _may_retry_after_send_error(method):
+                if may_resend():
                     attempts_left -= 1
                     continue
                 raise
             else:
                 response._sent_request = request
+                response._body_started = body_started
                 return response
 
     def _send_body_after_continue(

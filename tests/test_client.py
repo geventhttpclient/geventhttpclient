@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import sys
+from contextlib import contextmanager
 
 import gevent.pool
 import gevent.queue
@@ -591,6 +592,70 @@ def test_multi_queries_greenlet_safe():
     assert count == 5
     # ensure at least 3 of requests got 200
     assert ok_count >= 3
+
+
+def _read_request(sock):
+    """Read a request with a Content-Length or chunked body."""
+
+    def receive():
+        block = sock.recv(4096)
+        assert block, "connection closed before the request was complete"
+        return block
+
+    data = b""
+    while b"\r\n\r\n" not in data:
+        data += receive()
+    head, body = data.split(b"\r\n\r\n", 1)
+    if b"transfer-encoding: chunked" in head.lower():
+        while not body.endswith(b"0\r\n\r\n"):
+            body += receive()
+    else:
+        length = int(head.lower().split(b"content-length: ")[1].split(b"\r\n")[0])
+        while len(body) < length:
+            body += receive()
+    return body
+
+
+@contextmanager
+def _server_dropping_the_first_request():
+    """Close the first connection after the request was read, answer the second."""
+    bodies = []
+
+    def handler(sock, addr):
+        bodies.append(_read_request(sock))
+        if len(bodies) > 1:
+            sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        sock.close()
+
+    with server(handler):
+        yield bodies
+
+
+@pytest.mark.parametrize("headers", [{}, {"Transfer-Encoding": "chunked"}])
+def test_retry_sends_the_whole_file_again(tmp_path, headers):
+    path = tmp_path / "body"
+    path.write_bytes(b"0123456789")
+    with _server_dropping_the_first_request() as bodies, open(path, "rb") as body:
+        client = HTTPClient(*LISTENER, network_timeout=1)
+        assert client.put("/", body=body, headers=headers).status_code == 200
+    assert b"0123456789" in bodies[0]
+    assert bodies[1] == bodies[0]
+
+
+def test_body_which_can_not_be_sent_again_is_not_retried():
+    with _server_dropping_the_first_request() as bodies, pytest.raises(HTTPConnectionClosed):
+        HTTPClient(*LISTENER).put("/", body=iter([b"0123456789"]))
+    assert len(bodies) == 1
+
+
+def test_file_is_sent_from_its_current_position(tmp_path):
+    path = tmp_path / "body"
+    path.write_bytes(b"0123456789")
+    with open(path, "rb") as body:
+        body.seek(4)
+        with wsgiserver(check_upload(b"456789", length=6)):
+            client = HTTPClient(*LISTENER, network_timeout=1)
+            assert client.post("/", body=body).status_code == 200
 
 
 class TestIsSocketAlive:

@@ -10,12 +10,14 @@ import brotli
 import gevent.server
 import pytest
 
+from geventhttpclient.connectionpool import ConnectionPool
 from geventhttpclient.header import Headers
 from geventhttpclient.response import HTTPParseError
 from geventhttpclient.url import URL
 from geventhttpclient.useragent import (
     BadStatusCode,
     CompatRequest,
+    EmptyResponse,
     RetriesExceeded,
     UnrewoundBodyError,
     UnsupportedRedirectSchemeError,
@@ -150,6 +152,128 @@ def test_file_post(tmp_file):
         useragent = UserAgent()
         with open(tmp_file, "rb") as body:
             useragent.urlopen(LISTENER_URL, method="POST", payload=body)
+
+
+def test_retry_after_timeout_sends_the_whole_file_again(tmp_file):
+    bodies = []
+
+    def handler(env, start_response):
+        bodies.append(env["wsgi.input"].read())
+        if len(bodies) == 1:
+            gevent.sleep(0.5)
+        start_response("200 OK", [])
+        return []
+
+    with wsgiserver(handler), open(tmp_file, "rb") as payload:
+        UserAgent(network_timeout=0.2).urlopen(LISTENER_URL, method="PUT", payload=payload)
+        # let the first handler finish before the server is stopped
+        gevent.sleep(0.4)
+    assert bodies == [b"123456789", b"123456789"]
+
+
+class _RetryingUserAgent(UserAgent):
+    def _handle_error(self, e, url=None):
+        if isinstance(e, BadStatusCode):
+            return e
+        return super()._handle_error(e, url=url)
+
+
+@pytest.mark.parametrize("first_status", ["200 OK", "503 Service Unavailable"])
+def test_retry_after_an_unwanted_response_sends_the_whole_file_again(tmp_file, first_status):
+    bodies = []
+
+    def handler(env, start_response):
+        bodies.append(env["wsgi.input"].read())
+        start_response(first_status if len(bodies) == 1 else "200 OK", [])
+        return [] if len(bodies) == 1 else [b"ok"]
+
+    with wsgiserver(handler), open(tmp_file, "rb") as payload:
+        payload.seek(4)
+        agent = _RetryingUserAgent(network_timeout=1)
+        assert agent.urlopen(LISTENER_URL, method="PUT", payload=payload, to_string=True) == b"ok"
+    assert bodies == [b"56789", b"56789"]
+
+
+def test_used_up_payload_is_not_retried():
+    bodies = []
+
+    def handler(env, start_response):
+        bodies.append(env["wsgi.input"].read())
+        start_response("200 OK", [])
+        return []
+
+    with wsgiserver(handler), pytest.raises(RetriesExceeded) as excinfo:
+        UserAgent().urlopen(LISTENER_URL, method="PUT", payload=iter([b"abc"]), to_string=True)
+    assert isinstance(excinfo.value.original, EmptyResponse)
+    assert bodies == [b"abc"]
+
+
+def test_one_shot_payload_is_retried_if_the_server_did_not_want_it_yet():
+    requests = []
+
+    def handler(sock, addr):
+        requests.append(sock.recv(4096))
+        if len(requests) == 1:
+            sock.sendall(b"HTTP/1.1 503 Unavailable\r\nConnection: close\r\n\r\n")
+            return
+        sock.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+        body = b""
+        while not body.endswith(b"0\r\n\r\n"):
+            block = sock.recv(4096)
+            assert block, "connection closed before the final chunk"
+            body += block
+        requests.append(body)
+        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+
+    with server(handler):
+        response = _RetryingUserAgent(network_timeout=1).urlopen(
+            LISTENER_URL,
+            method="PUT",
+            payload=iter([b"abc"]),
+            headers={"Expect": "100-continue"},
+        )
+        assert response.status_code == 200
+    assert requests[-1] == b"3\r\nabc\r\n0\r\n\r\n"
+
+
+def test_one_shot_payload_is_retried_after_a_connect_timeout(monkeypatch):
+    connect = ConnectionPool._connect_socket
+    attempts = []
+
+    def flaky_connect(self, sock, address):
+        attempts.append(address)
+        if len(attempts) == 1:
+            raise TimeoutError("timed out")
+        return connect(self, sock, address)
+
+    monkeypatch.setattr(ConnectionPool, "_connect_socket", flaky_connect)
+    with wsgiserver(check_put_abc):
+        response = UserAgent().urlopen(LISTENER_URL, method="PUT", payload=iter([b"abc"]))
+        assert response.status_code == 200
+    assert len(attempts) == 2
+
+
+def check_put_abc(env, start_response):
+    assert env["wsgi.input"].read() == b"abc"
+    start_response("200 OK", [])
+    return []
+
+
+def test_redirect_307_resends_from_the_same_position(tmp_file):
+    bodies = []
+
+    def handler(env, start_response):
+        bodies.append(env["wsgi.input"].read())
+        if env["PATH_INFO"] == "/":
+            start_response("307 Temporary Redirect", [("Location", "/target")])
+        else:
+            start_response("200 OK", [])
+        return []
+
+    with wsgiserver(handler), open(tmp_file, "rb") as payload:
+        payload.seek(4)
+        UserAgent(network_timeout=1).urlopen(LISTENER_URL, method="PUT", payload=payload)
+    assert bodies == [b"56789", b"56789"]
 
 
 def test_multipart_file(tmp_file):
