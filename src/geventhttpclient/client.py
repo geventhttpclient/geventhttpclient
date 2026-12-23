@@ -169,14 +169,19 @@ def _is_chunked_transfer_requested(header_fields: Headers) -> bool:
 
 
 def _check_content_length(header_fields: Headers, body_length: int | None) -> None:
-    """Raise a ValueError if the Content-Length of the caller is not the length
-    of the body. RFC 9112 section 6.3: the server would read the rest of the
-    body as the next request, or wait for bytes that never come."""
+    """Raise a ValueError if the Content-Length of the caller is not one
+    decimal number (RFC 9110 section 8.6: 1*DIGIT) equal to the length of the
+    body. RFC 9112 section 6.3: the server would read the rest of the body as
+    the next request, or wait for bytes that never come."""
     values = [
-        format_header_value(HEADER_CONTENT_LENGTH, value).strip()
+        format_header_value(HEADER_CONTENT_LENGTH, value).strip(" \t")
         for value in header_fields.getlist(HEADER_CONTENT_LENGTH)
     ]
-    if values != [str(body_length)]:
+    if (
+        len(values) != 1
+        or not (values[0].isascii() and values[0].isdigit())
+        or int(values[0]) != body_length
+    ):
         raise ValueError(
             f"Content-Length {', '.join(values)!r} does not match the body length {body_length}"
         )
@@ -466,6 +471,8 @@ class HTTPClient:
             body_length = _get_body_length(body) if body else 0
             if HEADER_CONTENT_LENGTH in header_fields:
                 _check_content_length(header_fields, body_length)
+                # the wire carries one canonical number, "05" goes out as "5"
+                header_fields[HEADER_CONTENT_LENGTH] = str(body_length)
             elif body_length or (body_length == 0 and method.upper() in _BODY_CARRYING_METHODS):
                 # RFC 9112 section 6.3: methods that define a meaning for
                 # enclosed content SHOULD carry Content-Length. An empty or
