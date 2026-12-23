@@ -297,6 +297,9 @@ class HTTPSocketResponse(HTTPResponse):
             self._receive(sock, self.block_size)
 
     def read(self, length: int | None = None) -> bytes:
+        if length is not None and length < 0:
+            # like io and http.client, a negative length reads all
+            length = None
         # get the existing body that may have already been parsed
         # during headers parsing
         if length is not None and len(self._body_buffer) >= length:

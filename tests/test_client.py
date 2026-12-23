@@ -191,6 +191,17 @@ def test_response_chunks_iter():
         assert b"".join(chunks) == b"0123456789"
 
 
+@pytest.mark.parametrize("length", [None, -1, -2], ids=["none", "minus-one", "minus-two"])
+@pytest.mark.parametrize("body", [b"a\nb\n", b"x" * 65536], ids=["small", "multi-packet"])
+def test_read_without_length_reads_the_whole_body(body, length):
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+
+    with server(handler):
+        assert HTTPClient(*LISTENER).get("/").read(length) == body
+
+
 @pytest.mark.parametrize("status", [100, 102, 103], ids=["continue", "processing", "early-hints"])
 def test_body_after_interim_response_is_complete(status):
     body = b"x" * 65536
