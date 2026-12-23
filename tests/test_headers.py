@@ -358,3 +358,10 @@ def test_filter_invalid_fields_accepts_a_mapping_and_a_headers_instance():
     # a multi value header keeps the lines that have a value
     filtered = filter_invalid_fields({"X-Multi": ["a", None]})
     assert filtered.getlist("x-multi") == ["a"]
+
+
+def test_dict_conversion_returns_the_values():
+    h = Headers([("Content-Type", "text/plain"), ("Set-Cookie", "a=1"), ("set-cookie", "b=2")])
+    expected = {"content-type": "text/plain", "set-cookie": ["a=1", "b=2"]}
+    assert dict(h) == expected
+    assert {**h} == expected

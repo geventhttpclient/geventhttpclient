@@ -3,10 +3,12 @@ import json
 import pytest
 
 from geventhttpclient import BasicAuth
+from geventhttpclient import httpx as _httpx
 from geventhttpclient.header import Headers
 from geventhttpclient.requests import RequestsResponse, Session
 from geventhttpclient.response import HTTPResponse
 from tests.common import HTTPBIN_HOST
+from tests.common import LISTENER_URL as _LISTENER_URL
 from tests.common import header_echo_server as _header_echo_server
 from tests.common import parse_request_headers as _parse_request_headers
 
@@ -628,3 +630,20 @@ def test_none_line_of_a_headers_instance_is_dropped():
         session.get(f"{_BASE}/", headers=Headers({"X-Multi": ["a", None]}))
     headers = _parse_request_headers(received[0])
     assert headers["x-multi"] == "a"
+
+
+@pytest.mark.parametrize("client_class", [_Session, _httpx.Client])
+def test_headers_instance_together_with_json_and_auth(client_class):
+    with _header_echo_server() as received:
+        client = client_class(auth=("user", "pass"))
+        client.post(_LISTENER_URL, json={"a": 1}, headers=Headers({"X-Tenant": "a"}))
+    lines = [line for line in received[0].split("\r\n") if line.lower().startswith("x-tenant")]
+    assert lines == ["X-Tenant: a"]
+
+
+@pytest.mark.parametrize("client_class", [_Session, _httpx.Client])
+def test_authorization_header_wins_over_auth_in_any_case(client_class):
+    with _header_echo_server() as received:
+        client = client_class(auth=("user", "pass"))
+        client.get(_LISTENER_URL, headers={"authorization": "Bearer token"})
+    assert _parse_request_headers(received[0])["authorization"] == "Bearer token"

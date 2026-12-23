@@ -28,6 +28,13 @@ _LINE_TERMINATORS_BYTES = re.compile(rb"\r\n|\r|\n")
 _LINE_TERMINATORS_STR = re.compile(r"\r\n|\r|\n")
 
 
+def _copy_headers(headers: HeadersDataType | None) -> Headers:
+    """A case-insensitive copy of the headers of a request."""
+    copied = Headers()
+    copied.update(headers or {})
+    return copied
+
+
 class _CookieHeadersInfo:
     """The ``get_all()`` view http.cookiejar expects from a response's
     ``info()``."""
@@ -473,15 +480,15 @@ class Session(useragent.UserAgent):
         if request_auth is None:
             request_auth = self._default_auth
         if request_auth is not None:
-            headers = dict(headers) if headers else {}
+            # work on a copy, the caller keeps their own headers
+            headers = _copy_headers(headers)
             headers.setdefault("Authorization", request_auth)
 
         if json is not None:
             if data:
                 raise ValueError("Can send either data or json, not both at once")
             data = jsonlib.dumps(json)
-            # work on a copy, the caller keeps their own headers
-            headers = dict(headers) if headers else {}
+            headers = _copy_headers(headers)
             headers["Content-Type"] = "application/json"
 
         started = time.monotonic()
