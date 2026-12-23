@@ -1,5 +1,6 @@
 import gzip
 import http.client
+import urllib.error
 import urllib.request
 
 import gevent
@@ -62,6 +63,7 @@ def test_success_response():
         connection = HTTPConnection(*LISTENER)
         connection.request("GET", "/")
         response = connection.getresponse()
+        assert (response.status, response.reason) == (200, "Ok")
         assert response.should_keep_alive()
         assert response.message_complete
         assert not response.should_close()
@@ -172,6 +174,32 @@ def test_urllib_reads_the_body_after_closing_the_connection():
         for _ in range(2):
             assert urllib.request.urlopen(LISTENER_URL).read() == BIG_BODY
     assert len(accepted) == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "reason"),
+    [(b"200 OK", 200, "OK"), (b"404 Not Found", 404, "Not Found")],
+    ids=["ok", "not-found"],
+)
+def test_urllib_response_has_the_reason_and_the_headers(status, code, reason):
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(
+            b"HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Length: 2\r\nConnection: close\r\n\r\nok" % status
+        )
+        sock.close()
+
+    with server(handler), gevent.Timeout(5), patched():
+        try:
+            response = urllib.request.urlopen(LISTENER_URL)
+        except urllib.error.HTTPError as error:
+            response = error
+        # urllib replaces msg with the reason phrase
+        assert (response.code, response.reason, response.msg) == (code, reason, reason)
+        assert response.headers["Content-Type"] == "text/plain; charset=utf-8"
+        assert response.info()["Content-Type"] == "text/plain; charset=utf-8"
+        assert response.read() == b"ok"
 
 
 def test_patched():

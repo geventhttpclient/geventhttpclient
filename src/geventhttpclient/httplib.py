@@ -48,7 +48,8 @@ class RemoteDisconnected(response.HTTPConnectionClosed, http.client.RemoteDiscon
 
 class HTTPResponse(response.HTTPSocketResponse):
     # declared (annotation only) to break the getter/setter inference cycle
-    _msg: HTTPLibHeaders
+    _msg: HTTPLibHeaders | str
+    _headers: HTTPLibHeaders
 
     def __init__(
         self,
@@ -72,16 +73,29 @@ class HTTPResponse(response.HTTPSocketResponse):
         self.chunk_left = _UNKNOWN
 
     @property
-    def msg(self) -> HTTPLibHeaders:
+    def headers(self) -> HTTPLibHeaders:
+        """Return the header fields, what http.client keeps in an HTTPMessage."""
+        if not hasattr(self, "_headers"):
+            self._headers = HTTPLibHeaders(self._headers_index)
+        return self._headers
+
+    def info(self) -> HTTPLibHeaders:
+        return self.headers
+
+    @property
+    def msg(self) -> HTTPLibHeaders | str:
+        """Return the header fields, unless something else was assigned.
+
+        urllib's do_open() assigns the reason phrase, as on http.client's
+        response.
+        """
         if hasattr(self, "_msg"):
             return self._msg
-        self._msg = HTTPLibHeaders(self._headers_index)
-        return self._msg
+        return self.headers
 
     @msg.setter
-    def msg(self, headers: HTTPLibHeaders) -> None:
-        # required by do_open()
-        self._msg = headers
+    def msg(self, value: HTTPLibHeaders | str) -> None:
+        self._msg = value
 
     # NOTE: deliberately no `fp` attribute. urllib3's supports_chunked_reads()
     # only checks hasattr(fp, "fp") and would then read our already-dechunked
@@ -109,11 +123,11 @@ class HTTPResponse(response.HTTPSocketResponse):
         return self.status_code
 
     @property
-    def reason(self) -> HTTPLibHeaders:
-        return self.msg
+    def reason(self) -> str:
+        return self.status_message or ""
 
-    def _read_status(self) -> tuple[int, int, HTTPLibHeaders]:
-        return (self.version, self.status_code, self.msg)
+    def _read_status(self) -> tuple[int, int, str]:
+        return (self.version, self.status_code, self.reason)
 
     def begin(self) -> None:
         pass
