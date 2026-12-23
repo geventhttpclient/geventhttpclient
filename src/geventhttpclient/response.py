@@ -291,30 +291,15 @@ class HTTPSocketResponse(HTTPResponse):
                 line = copy(self._body_buffer)
                 del self._body_buffer[:]
                 return line
-            sock = self._sock
-            if sock is None:
-                raise HTTPConnectionClosed("connection closed.")
-            self._receive(sock, self.block_size)
+            self._receive(self.block_size)
 
     def read(self, length: int | None = None) -> bytes:
         if length is not None and length < 0:
             # like io and http.client, a negative length reads all
             length = None
-        # get the existing body that may have already been parsed
-        # during headers parsing
-        if length is not None and len(self._body_buffer) >= length:
-            read = copy(self._body_buffer[0:length])
-            del self._body_buffer[0:length]
-            return read
-
-        if self._sock is None:
-            read = copy(self._body_buffer)
-            del self._body_buffer[:]
-            return read
-
-        sock = self._sock
+        # the body parsed so far may already hold enough
         while not self.message_complete and (length is None or len(self._body_buffer) < length):
-            self._receive(sock, length or self.block_size)
+            self._receive(length or self.block_size)
 
         if length is not None:
             read = copy(self._body_buffer[0:length])
@@ -334,13 +319,18 @@ class HTTPSocketResponse(HTTPResponse):
             raise StopIteration()
         return data
 
-    def _receive(self, sock: gevent.socket.socket, size: int) -> None:
+    def _receive(self, size: int) -> None:
         """Receive the next block of the response and parse it.
 
-        Releases the socket on an error and when the response is complete,
-        only after the whole block is parsed: data after the response marks
-        the connection for closing before it can go back to the pool.
+        Raises HTTPConnectionClosed when the socket was released before the
+        response was complete. Releases the socket on an error and when the
+        response is complete, only after the whole block is parsed: data after
+        the response marks the connection for closing before it can go back to
+        the pool.
         """
+        sock = self._sock
+        if sock is None:
+            raise HTTPConnectionClosed("connection closed.")
         try:
             self.feed(sock.recv(size))
         except BaseException:

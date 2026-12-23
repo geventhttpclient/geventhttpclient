@@ -202,6 +202,24 @@ def test_read_without_length_reads_the_whole_body(body, length):
         assert HTTPClient(*LISTENER).get("/").read(length) == body
 
 
+@pytest.mark.parametrize(
+    "read",
+    [lambda r: r.read(), lambda r: r.read(1024), lambda r: r.readline(), lambda r: b"".join(r)],
+    ids=["read", "read-length", "readline", "iteration"],
+)
+def test_reading_a_released_incomplete_response_raises(read):
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: 10240\r\n\r\n" + b"x" * 100)
+        sock.recv(1)
+
+    with server(handler):
+        response = HTTPClient(*LISTENER).get("/")
+        response.release()
+        with pytest.raises(HTTPConnectionClosed):
+            read(response)
+
+
 @pytest.mark.parametrize("status", [100, 102, 103], ids=["continue", "processing", "early-hints"])
 def test_body_after_interim_response_is_complete(status):
     body = b"x" * 65536
