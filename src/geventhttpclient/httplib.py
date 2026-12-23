@@ -38,6 +38,14 @@ class HTTPLibHeaders(header.Headers):
         return list(super().items())
 
 
+class RemoteDisconnected(response.HTTPConnectionClosed, http.client.RemoteDisconnected):
+    """The server closed the connection before it sent a response.
+
+    http.client raises RemoteDisconnected here, and httplib2 retries a request
+    on it when an idle keep-alive connection went stale.
+    """
+
+
 class HTTPResponse(response.HTTPSocketResponse):
     # declared (annotation only) to break the getter/setter inference cycle
     _msg: HTTPLibHeaders
@@ -51,7 +59,11 @@ class HTTPResponse(response.HTTPSocketResponse):
         **kw: Any,
     ) -> None:
         method = "GET" if method is None else method.upper()
-        super().__init__(sock, method=method, **kw)
+        try:
+            super().__init__(sock, method=method, **kw)
+        except response.HTTPConnectionClosed as e:
+            # raised only before the status line, while the headers are read
+            raise RemoteDisconnected(*e.args) from e
         # urllib3's read_chunked() inspects the request method through
         # is_response_to_head(self._original_response)
         self._method = method

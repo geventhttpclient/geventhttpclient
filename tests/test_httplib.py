@@ -2,10 +2,11 @@ import gzip
 import http.client
 import urllib.request
 
+import gevent
 import pytest
 
 from geventhttpclient.httplib import HTTPConnection, patched
-from tests.common import HTTPBIN_HOST, LISTENER, server
+from tests.common import HTTPBIN_HOST, LISTENER, read_headers, server
 
 
 def wrong_response_status_line(sock, addr):
@@ -13,11 +14,24 @@ def wrong_response_status_line(sock, addr):
     sock.sendall(b"HTTP/1.1 apfais df0 asdf\r\n\r\n")
 
 
-def test_httplib_exception():
-    with server(wrong_response_status_line):
+def close_without_response(sock, addr):
+    read_headers(sock)
+    sock.close()
+
+
+@pytest.mark.parametrize(
+    ("handler", "exception"),
+    [
+        (wrong_response_status_line, http.client.HTTPException),
+        (close_without_response, http.client.RemoteDisconnected),
+    ],
+    ids=["wrong-status-line", "closed-without-response"],
+)
+def test_httplib_exception(handler, exception):
+    with server(handler), gevent.Timeout(5):
         connection = HTTPConnection(*LISTENER)
         connection.request("GET", "/")
-        with pytest.raises(http.client.HTTPException):
+        with pytest.raises(exception):
             connection.getresponse()
 
 
