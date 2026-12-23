@@ -1,10 +1,12 @@
 import json as jsonlib
 import re
+import ssl
 import time
 from codecs import getincrementaldecoder as _getincrementaldecoder
 from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from http.cookiejar import CookieJar
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, TypeVar, cast
 
 from geventhttpclient import errors, useragent
 from geventhttpclient.auth import resolve_auth
@@ -86,20 +88,241 @@ class RequestsRequest(useragent.CompatRequest):
         return self.payload
 
 
-class StreamConsumedError(errors.StreamConsumedError, TypeError):
+# ---------------------------------------------------------------------------
+# Exceptions, mirroring requests.exceptions: the same names, bases and
+# attributes. Where an exception of the package is the natural base too, a
+# class derives from both, so that one except clause covers every surface.
+# ---------------------------------------------------------------------------
+
+
+class RequestException(IOError):
+    """There was an ambiguous exception that occurred while handling your
+    request.
+
+    Carries the ``request`` and the ``response`` where there is one; the
+    request defaults to the one of the response.
+    """
+
+    request: useragent.CompatRequest | None
+    response: "RequestsResponse | None"
+
+    def __init__(
+        self,
+        *args: Any,
+        request: useragent.CompatRequest | None = None,
+        response: "RequestsResponse | None" = None,
+    ) -> None:
+        self.response = response
+        if request is None and response is not None:
+            request = response.request
+        self.request = request
+        super().__init__(*args)
+
+
+class InvalidJSONError(RequestException):
+    """A JSON error occurred."""
+
+
+class JSONDecodeError(InvalidJSONError, jsonlib.JSONDecodeError):
+    """Couldn't decode the text into json. Raised by ``json()``."""
+
+    def __init__(self, *args: Any, **kw: Any) -> None:
+        # the arguments of json.JSONDecodeError make its message, which is
+        # then the only argument of the OSError, like in requests
+        jsonlib.JSONDecodeError.__init__(self, *args)
+        InvalidJSONError.__init__(self, *self.args, **kw)
+
+    def __reduce__(self) -> str | tuple[Any, ...]:
+        # pickle with the arguments of json.JSONDecodeError, not of OSError
+        return jsonlib.JSONDecodeError.__reduce__(self)
+
+
+class HTTPError(RequestException):
+    """An HTTP error occurred."""
+
+
+class ConnectionError(RequestException):
+    """A Connection error occurred."""
+
+
+class SSLError(ConnectionError):
+    """An SSL error occurred."""
+
+
+class Timeout(RequestException):
+    """The request timed out.
+
+    Catching this error will catch both ConnectTimeout and ReadTimeout.
+    """
+
+
+class ConnectTimeout(ConnectionError, Timeout):
+    """The request timed out while trying to connect to the remote server,
+    including a proxy tunnel and the TLS handshake."""
+
+
+class ReadTimeout(Timeout):
+    """The server did not send any data in the allotted amount of time.
+
+    Unlike requests, a timeout while the body is read raises this error too,
+    not a ConnectionError.
+    """
+
+
+class TooManyRedirects(RequestException):
+    """Too many redirects."""
+
+
+class MissingSchema(RequestException, errors.MissingSchemeError):
+    """The URL scheme (e.g. http or https) is missing."""
+
+
+class InvalidSchema(RequestException, errors.UnsupportedSchemeError):
+    """The URL scheme provided is either invalid or unsupported, also in the
+    Location of a redirect."""
+
+
+class InvalidURL(RequestException, errors.InvalidURL):
+    """The URL provided was somehow invalid."""
+
+
+class ChunkedEncodingError(RequestException):
+    """The connection broke or the server sent an invalid chunk while the
+    body was read."""
+
+
+class ContentDecodingError(RequestException, errors.ContentDecodingError):
+    """Failed to decode response content. Unlike in requests, it is a
+    ValueError, not a urllib3 HTTPError."""
+
+
+class StreamConsumedError(RequestException, errors.StreamConsumedError, TypeError):
     """The body of a response was already read from the stream.
 
     requests raises its StreamConsumedError, a TypeError, from a second
     iter_content and a RuntimeError from ``.content`` after an iteration;
     this error is both, so ``except TypeError`` and ``except RuntimeError``
-    written for requests catch it. Unlike the one of requests it is no
-    OSError, and it is also raised after a partial iteration, where requests
-    goes on with the rest of the stream.
+    written for requests catch it. Unlike in requests, it is also raised
+    after a partial iteration, where requests goes on with the rest of the
+    stream.
     """
+
+
+class UnrewindableBodyError(RequestException):
+    """The body of a request cannot be rewound to send it again on a
+    redirect."""
+
+
+# The errors that _translate turns into the requests hierarchy: the errors of
+# the engine, and the JSONDecodeError of json(). Any other error, like a
+# ValueError for a header value or the gevent.Timeout of the caller, is
+# raised as it is.
+_TRANSLATED_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    errors.HTTPParseError,
+    errors.RequestError,
+    errors.InvalidURL,
+    jsonlib.JSONDecodeError,
+)
+
+# The first match wins: a ConnectTimeoutError is a TimeoutError, which is an
+# OSError, and an SSLCertVerificationError is an SSLError and a ValueError.
+_TRANSLATIONS: tuple[tuple[type[Exception], type[RequestException]], ...] = (
+    (errors.ConnectTimeoutError, ConnectTimeout),
+    (TimeoutError, ReadTimeout),
+    (ssl.SSLError, SSLError),
+    (errors.MissingSchemeError, MissingSchema),
+    (errors.UnsupportedSchemeError, InvalidSchema),
+    (errors.UnsupportedRedirectSchemeError, InvalidSchema),
+    (errors.InvalidURL, InvalidURL),
+    (errors.UnrewoundBodyError, UnrewindableBodyError),
+    # a broken response; the builtin ConnectionError, like a refused or a
+    # reset connection; a failed name resolution
+    (errors.HTTPParseError, ConnectionError),
+    (OSError, ConnectionError),
+)
+
+
+def _is_redirect_limit(error: errors.RetriesExceeded) -> bool:
+    """Return whether error is the redirect limit of UserAgent.urlopen rather
+    than the end of the retries of a request."""
+    return "Redirection limit" in str(error)
+
+
+def _translate(error: Exception, response: "RequestsResponse | None" = None) -> RequestException:
+    """Return the requests exception for one of the _TRANSLATED_ERRORS, with
+    the error as its __cause__.
+
+    response is the response whose body was accessed; without it the error
+    comes from sending the request. A requests exception is returned as it
+    is, with the request and response filled in where they are missing.
+    """
+    if isinstance(error, RequestException):
+        if error.response is None and response is not None:
+            error.response = response
+        if error.request is None and error.response is not None:
+            error.request = error.response.request
+        return error
+    request = getattr(error, "request", None)
+    translated: RequestException
+    if isinstance(error, jsonlib.JSONDecodeError):
+        translated = JSONDecodeError(error.msg, error.doc, error.pos, response=response)
+    elif isinstance(error, errors.RetriesExceeded) and _is_redirect_limit(error):
+        translated = TooManyRedirects(
+            f"{type(error).__name__}: {error}",
+            request=request,
+            response=getattr(error, "response", None),
+        )
+    elif isinstance(error, errors.RetriesExceeded) and getattr(error, "original", None) is not None:
+        # the error of the last attempt says what went wrong
+        translated = _translate(error.original, response)  # type: ignore[attr-defined]
+    else:
+        target = next(
+            (target for base, target in _TRANSLATIONS if isinstance(error, base)),
+            RequestException,
+        )
+        if target is ConnectionError and response is not None:
+            # like requests: the connection broke while the body was read
+            target = ChunkedEncodingError
+        translated = target(f"{type(error).__name__}: {error}", request=request, response=response)
+    translated.__cause__ = error
+    return translated
+
+
+@contextmanager
+def _raising_translated_errors(response: "RequestsResponse | None") -> Iterator[None]:
+    """Raise the _TRANSLATED_ERRORS as the requests exceptions; response is
+    the one whose body is accessed, if any."""
+    try:
+        yield
+    except _TRANSLATED_ERRORS as error:
+        translated = _translate(error, response)
+        raise translated from translated.__cause__
+
+
+_T = TypeVar("_T")
 
 
 class RequestsResponse(useragent.CompatResponse):
     stream_consumed_error: ClassVar[type[errors.StreamConsumedError]] = StreamConsumedError
+    content_decoding_error: ClassVar[type[errors.ContentDecodingError]] = ContentDecodingError
+
+    def _translating_errors(self) -> AbstractContextManager[None]:
+        """Raise the errors of a body access as the requests exceptions."""
+        return _raising_translated_errors(self)
+
+    def _iter_translating_errors(self, chunks: Iterator[_T]) -> Iterator[_T]:
+        """Iterate over chunks, raising their errors as the requests
+        exceptions."""
+        with self._translating_errors():
+            yield from chunks
+
+    @property
+    def content(self) -> bytes:
+        """The body with its Content-Encoding undone, read from the stream
+        and kept on first access."""
+        with self._translating_errors():
+            return super().content
 
     @property
     def request(self) -> useragent.CompatRequest | None:
@@ -220,9 +443,12 @@ class RequestsResponse(useragent.CompatResponse):
         iteration and ``.content`` afterwards raise StreamConsumedError,
         unless ``.content`` was read before.
         """
+        chunks: Iterator[bytes | str]
         if decode_unicode:
-            return self._iter_content_decoded(chunk_size)
-        return self._iter_content_bytes(chunk_size)
+            chunks = self._iter_content_decoded(chunk_size)
+        else:
+            chunks = self._iter_content_bytes(chunk_size)
+        return self._iter_translating_errors(chunks)
 
     def _iter_content_bytes(self, chunk_size: int) -> Iterator[bytes]:
         return self._iter_decoded(max(int(chunk_size), 1))
@@ -252,9 +478,12 @@ class RequestsResponse(useragent.CompatResponse):
         if any, is yielded at end-of-stream. The two modes (raw bytes and
         decoded str) split into helpers so each can keep its own clean types.
         """
+        lines: Iterator[bytes | str]
         if decode_unicode:
-            return self._iter_lines_decoded(chunk_size, delimiter)
-        return self._iter_lines_bytes(chunk_size, delimiter)
+            lines = self._iter_lines_decoded(chunk_size, delimiter)
+        else:
+            lines = self._iter_lines_bytes(chunk_size, delimiter)
+        return self._iter_translating_errors(lines)
 
     def _iter_lines_bytes(self, chunk_size: int, delimiter: bytes | None) -> Iterator[bytes]:
         pending = b""
@@ -301,11 +530,13 @@ class RequestsResponse(useragent.CompatResponse):
         ``**kw`` to ``json.loads`` (object_hook, parse_float, ...) and reads
         from the cached ``self.content`` rather than streaming through the
         socket response. ``json.loads`` auto-detects UTF-8/16/32, a charset
-        declared in the Content-Type is not applied. Raises
-        ``json.JSONDecodeError`` on bad input, which is already a
-        ``ValueError``.
+        declared in the Content-Type is not applied. Raises JSONDecodeError
+        on bad input, which is a ``json.JSONDecodeError`` too, like in
+        requests.
         """
-        return jsonlib.loads(self.content, **kw)
+        content = self.content
+        with self._translating_errors():
+            return jsonlib.loads(content, **kw)
 
 
 class Session(useragent.UserAgent):
@@ -503,24 +734,30 @@ class Session(useragent.UserAgent):
             headers["Content-Type"] = "application/json"
 
         started = time.monotonic()
-        response = self.urlopen(
-            url,
-            method=method.upper(),
-            headers=headers,
-            files=files,
-            payload=data or None,
-            params=params,
-            max_redirects=None if allow_redirects else 0,
-        )
-        response._elapsed = time.monotonic() - started
-        if stream is False:
-            # preload the data
-            _ = response.content
+        with self._translating_errors():
+            response = self.urlopen(
+                url,
+                method=method.upper(),
+                headers=headers,
+                files=files,
+                payload=data or None,
+                params=params,
+                max_redirects=None if allow_redirects else 0,
+            )
+            response._elapsed = time.monotonic() - started
+            if stream is False:
+                # preload the data
+                _ = response.content
         # to_string is False on every overload this surface accepts, so the
         # bytes overload of urlopen cannot reach us; response_type is declared
         # as type[CompatResponse] on the base class, but here it is
         # type[RequestsResponse].
         return cast(RequestsResponse, response)
+
+    def _translating_errors(self) -> AbstractContextManager[None]:
+        """Raise the errors of sending a request, its redirects and retries
+        included, as the requests exceptions."""
+        return _raising_translated_errors(None)
 
     def __init__(self, *args: Any, **kw: Any) -> None:
         """

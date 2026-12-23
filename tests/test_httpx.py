@@ -2,7 +2,6 @@
 
 import base64
 import gzip
-import socket
 import zlib
 from datetime import timedelta
 
@@ -18,11 +17,12 @@ from geventhttpclient.httpx import (
     ConnectTimeout,
     HTTPError,
     HTTPStatusError,
+    InvalidURL,
     ReadTimeout,
     TooManyRedirects,
 )
 from geventhttpclient.useragent import UserAgent
-from tests.common import LISTENER, read_headers, server, wsgiserver
+from tests.common import LISTENER, dead_port_url, read_headers, server, wsgiserver
 
 BASE = f"http://127.0.0.1:{LISTENER[1]}"
 
@@ -295,11 +295,17 @@ def _damaged_body_app(environ, start_response):
 _DECODING_ACCESSES = {
     "useragent-content": (UserAgent, lambda r: r.content, errors.ContentDecodingError),
     "useragent-iteration": (UserAgent, list, errors.ContentDecodingError),
-    "requests-content": (requests.Session, lambda r: r.content, errors.ContentDecodingError),
+    "requests-content": (requests.Session, lambda r: r.content, requests.ContentDecodingError),
+    "requests-json": (requests.Session, lambda r: r.json(), requests.ContentDecodingError),
     "requests-iter_content": (
         requests.Session,
         lambda r: list(r.iter_content(3)),
-        errors.ContentDecodingError,
+        requests.ContentDecodingError,
+    ),
+    "requests-iter_lines": (
+        requests.Session,
+        lambda r: list(r.iter_lines(3)),
+        requests.ContentDecodingError,
     ),
     "httpx-content": (Client, lambda r: r.content, httpx.DecodingError),
     "httpx-text": (Client, lambda r: r.text, httpx.DecodingError),
@@ -444,14 +450,6 @@ def test_elapsed_and_cookies_are_inherited_from_requests_surface():
         assert {cookie.name for cookie in response.cookies} == {"a", "b"}
 
 
-def _dead_port_url():
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    dead_port = probe.getsockname()[1]
-    probe.close()
-    return f"http://127.0.0.1:{dead_port}/"
-
-
 _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
 
 
@@ -460,13 +458,24 @@ _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
     [
         # default timeouts: Windows retries a connect to a closed port for
         # about 2 s before it reports the refusal
-        ("GET", _dead_port_url, {"max_retries": 0}, ConnectError),
+        ("GET", dead_port_url, {"max_retries": 0}, ConnectError),
         # the server never answers the TLS handshake
         ("GET", lambda: f"https://127.0.0.1:{LISTENER[1]}/", _TIMEOUTS, ConnectTimeout),
         ("GET", lambda: BASE, _TIMEOUTS, ReadTimeout),
         ("POST", lambda: BASE, _TIMEOUTS, ReadTimeout),
+        ("GET", lambda: f"127.0.0.1:{LISTENER[1]}/", {}, InvalidURL),
+        ("GET", lambda: f"ftp://127.0.0.1:{LISTENER[1]}/", {}, InvalidURL),
+        ("GET", lambda: "http://127.0.0.1:99999/", {}, InvalidURL),
     ],
-    ids=["refused", "connect-timeout", "read-timeout-get", "read-timeout-post"],
+    ids=[
+        "refused",
+        "connect-timeout",
+        "read-timeout-get",
+        "read-timeout-post",
+        "missing-scheme",
+        "unsupported-scheme",
+        "invalid-url",
+    ],
 )
 def test_engine_errors_are_translated(method, make_url, client_kwargs, expected):
     release = gevent.event.Event()
@@ -478,25 +487,34 @@ def test_engine_errors_are_translated(method, make_url, client_kwargs, expected)
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "expected"),
+    ("client_class", "kwargs", "expected"),
     [
-        # httpx rejects a header whose value is None, it does not leave it out
-        ({"headers": {"X-None": None}}, TypeError),
-        ({"headers": {"X-Split": "a\r\nb"}}, ValueError),
-        ({"data": "a=1", "files": {"f": b"x"}}, ValueError),
+        # httpx rejects a header whose value is None, requests leaves it out
+        (Client, {"headers": {"X-None": None}}, TypeError),
+        (Client, {"headers": {"X-Split": "a\r\nb"}}, ValueError),
+        (Client, {"data": "a=1", "files": {"f": b"x"}}, ValueError),
+        (requests.Session, {"headers": {"X-Split": "a\r\nb"}}, ValueError),
+        (requests.Session, {"data": "a=1", "files": {"f": b"x"}}, ValueError),
     ],
-    ids=["none-header-value", "header-value-with-crlf", "str-data-with-files"],
+    ids=[
+        "httpx-none-header-value",
+        "httpx-header-value-with-crlf",
+        "httpx-str-data-with-files",
+        "requests-header-value-with-crlf",
+        "requests-str-data-with-files",
+    ],
 )
-def test_invalid_request_raises_its_own_error(kwargs, expected):
-    with Client() as client, pytest.raises(expected) as raised:
+def test_invalid_request_raises_its_own_error(client_class, kwargs, expected):
+    with client_class() as client, pytest.raises(expected) as raised:
         client.request("POST", BASE, **kwargs)
-    assert not isinstance(raised.value, HTTPError)
+    assert not isinstance(raised.value, (HTTPError, requests.RequestException))
 
 
+@pytest.mark.parametrize("client_class", [Client, requests.Session], ids=["httpx", "requests"])
 @pytest.mark.parametrize(
     "interruption", [gevent.GreenletExit(), gevent.Timeout()], ids=["killed", "callers-timeout"]
 )
-def test_interruption_is_raised_as_it_is(interruption):
+def test_interruption_is_raised_as_it_is(interruption, client_class):
     requested = gevent.event.Event()
     release = gevent.event.Event()
 
@@ -511,7 +529,7 @@ def test_interruption_is_raised_as_it_is(interruption):
         except BaseException as error:
             return error
 
-    with server(handler), Client() as client:
+    with server(handler), client_class() as client:
         fetching = gevent.spawn(fetch, client)
         requested.wait(5)
         fetching.kill(interruption)
