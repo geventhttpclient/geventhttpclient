@@ -482,14 +482,18 @@ class CompatResponse:
         bytes at a time."""
         return self._iter_decoded(self._response.block_size)
 
-    # read() and readline() are the only accesses to the body stream of the
-    # wrapped response; the iterators, .content and the hooks of subclasses,
-    # like num_bytes_downloaded of httpx, are built on them. They are the
-    # plain file-like stream: they return what is left of the body and never
-    # raise StreamConsumedError.
+    # _read_body() and readline() are the only accesses to the body stream
+    # of the wrapped response; read(), the iterators, .content and the hooks
+    # of subclasses, like num_bytes_downloaded of httpx, are built on them.
+    # They are the plain file-like stream: they return what is left of the
+    # body and never raise StreamConsumedError.
 
     def read(self, n: int | None = None) -> bytes:
         """Read n bytes from the response body"""
+        return self._read_body(n)
+
+    def _read_body(self, n: int | None = None) -> bytes:
+        """Read n bytes, or the rest, of the body from the stream."""
         return self._response.read(n)
 
     def readline(self) -> bytes:
@@ -510,7 +514,7 @@ class CompatResponse:
         """Iterate over the body as received, in chunks of chunk_size bytes,
         without keeping it."""
         self._consume_stream()
-        while chunk := self.read(chunk_size):
+        while chunk := self._read_body(chunk_size):
             yield chunk
 
     def _iter_decoded(self, chunk_size: int) -> Iterator[bytes]:
@@ -542,7 +546,7 @@ class CompatResponse:
             return self._cached_raw_content
         except AttributeError:
             self._consume_stream()
-            self._cached_raw_content = self.read()
+            self._cached_raw_content = self._read_body()
             return self._cached_raw_content
 
     def _decode_raw_content(self, content_codings: list[str]) -> bytes:
@@ -1027,11 +1031,11 @@ class UserAgent:
                     f.seek(offset)
                     f.truncate()
                 try:
-                    data = resp.read(chunk_size)
+                    data = resp._read_body(chunk_size)
                     with resp:
                         while data:
                             f.write(data)
-                            data = resp.read(chunk_size)
+                            data = resp._read_body(chunk_size)
                 except BaseException as e:  # noqa: BLE001
                     last_error = self._handle_error(e, url=url)
                     if resp.headers.get("accept-ranges") == "bytes":

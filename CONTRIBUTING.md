@@ -118,7 +118,7 @@ have in common, and how [code](#code) and [tests](#tests) are written.
   build on the core and on each other: `useragent`, then `requests`, then `httpx`.
 - One central function per rule; no logic is duplicated between surfaces or code paths.
 - A class does not change the private state of another object, and reads it through methods where
-  they exist: the body of a response is read only through `read()` and `readline()`.
+  they exist: the body of a response is read only through `_read_body()` and `readline()`.
 - Functions start with a verb, checks with `is_`, `has_` or `should_`.
 - The package is typed throughout and checked by mypy with `disallow_untyped_defs`.
 - Docstrings: the first sentence says what the function does or returns. A behaviour taken from a
