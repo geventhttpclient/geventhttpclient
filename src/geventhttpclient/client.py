@@ -11,6 +11,7 @@ import gevent.socket
 
 from geventhttpclient import __version__
 from geventhttpclient.connectionpool import ConnectionPool, SSLConnectionPool
+from geventhttpclient.errors import HTTPConnectionClosed, HTTPParseError
 from geventhttpclient.header import (
     Headers,
     HeadersDataType,
@@ -18,12 +19,7 @@ from geventhttpclient.header import (
     filter_invalid_fields,
     format_header_value,
 )
-from geventhttpclient.response import (
-    HTTPConnectionClosed,
-    HTTPParseError,
-    HTTPResponse,
-    HTTPSocketPoolResponse,
-)
+from geventhttpclient.response import HTTPResponse, HTTPSocketPoolResponse
 from geventhttpclient.url import DEFAULT_PORTS, URL
 
 # RFC 9110 section 9.1 and section 5.1: a method and a header field name

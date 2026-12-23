@@ -4,6 +4,8 @@ from collections.abc import Iterable, Iterator, Mapping
 from typing import Any, overload
 from urllib import parse as urlparse
 
+from geventhttpclient.errors import InvalidURL as InvalidURL  # noqa: PLC0414
+
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 # types accepted for query string parameters
@@ -313,10 +315,6 @@ def to_key_val_list(value: ParamsDataType | None) -> list[tuple[Any, Any]] | Non
         value = value.items()
 
     return list(value)
-
-
-class InvalidURL(Exception):
-    pass
 
 
 # The following functions are taken from requests

@@ -24,6 +24,14 @@ from geventhttpclient.client import (
     _rewind_body,
     is_idempotent,
 )
+from geventhttpclient.errors import BadStatusCode as BadStatusCode  # noqa: PLC0414
+from geventhttpclient.errors import ConnectionError as ConnectionError  # noqa: PLC0414
+from geventhttpclient.errors import EmptyResponse as EmptyResponse  # noqa: PLC0414
+from geventhttpclient.errors import RetriesExceeded as RetriesExceeded  # noqa: PLC0414
+from geventhttpclient.errors import UnrewoundBodyError as UnrewoundBodyError  # noqa: PLC0414
+from geventhttpclient.errors import (
+    UnsupportedRedirectSchemeError as UnsupportedRedirectSchemeError,  # noqa: PLC0414
+)
 from geventhttpclient.header import (
     Headers,
     HeadersDataType,
@@ -55,66 +63,6 @@ FilesInput = Mapping[str, Any] | Iterable[tuple[str, Any]]
 # The stdlib jar, fed our own urllib.request compatible request and response
 # objects, which the stdlib annotations do not accept.
 CookieJarLike = CookieJar | None
-
-
-class ConnectionError(Exception):
-    url: str | URL | None
-    text: str
-    kw_text: str
-
-    def __init__(self, url: str | URL | None, *args: Any, **kw: Any) -> None:
-        self.url = url
-        self.__dict__.update(kw)
-        if args and isinstance(args[0], str):
-            self.text = args[0] if len(args) == 1 else args[0] + ": " + str(args[1:])
-        else:
-            self.text = str(args[0]) if len(args) == 1 else ""
-        if kw:
-            self.text += ", " if self.text else ""
-            self.kw_text = ", ".join(f"{key}={val}" for key, val in kw.items())
-            self.text += self.kw_text
-        else:
-            # keep a message carried in args intact; only the kw appendix is empty
-            self.kw_text = ""
-
-    def __str__(self) -> str:
-        if self.text:
-            return f"URL {self.url}: {self.text}"
-        else:
-            return f"URL {self.url}"
-
-    def __repr__(self) -> str:
-        repr_str = super().__repr__()
-        if self.kw_text:
-            return repr_str.replace(")", f", {self.kw_text})")
-        return repr_str
-
-
-class RetriesExceeded(ConnectionError):
-    pass
-
-
-class BadStatusCode(ConnectionError):
-    # populated by raise_for_status() and the urlopen status check: the
-    # failing status code plus the response/request that caused it.
-    # The annotations are only for documentation; mypy cannot see
-    # the dynamic attribute writes inside the except branches, so
-    # the assignments below keep a # type: ignore marker.
-    code: int = 0
-    response: "CompatResponse | None"
-    request: "CompatRequest | None"
-
-
-class EmptyResponse(ConnectionError):
-    pass
-
-
-class UnrewoundBodyError(ConnectionError):
-    pass
-
-
-class UnsupportedRedirectSchemeError(ConnectionError):
-    pass
 
 
 class CompatRequest(urllib.request.Request):

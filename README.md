@@ -301,6 +301,26 @@ client = HTTPClient(
 
 The same keyword arguments are accepted by `UserAgent` and `HTTPClientPool`.
 
+## Exceptions
+
+The exceptions of the package live in `geventhttpclient.errors` and are exported from the package
+root as well:
+
+- `HTTPParseError` (an `http.client.HTTPException`): the response could not be parsed
+  - `HTTPConnectionClosed`: the connection was closed before the response was complete
+  - `HTTPProtocolViolationError`: the server sent data after the end of the response
+- `ConnectTimeoutError` (a `TimeoutError`): connecting, including a proxy tunnel and the TLS
+  handshake, timed out
+- `InvalidURL`: a URL holds an invalid percent-escape sequence
+- `ConnectionError` (not the builtin of the same name): raised by `UserAgent` and `Session`;
+  carries the `url`
+  - `RetriesExceeded`, `BadStatusCode`, `EmptyResponse`, `UnrewoundBodyError`,
+    `UnsupportedRedirectSchemeError`
+
+The modules that defined them before, like `geventhttpclient.useragent`, still export them. The
+shims keep their stdlib-mirroring exceptions: `geventhttpclient.httpx` has the httpx hierarchy and
+`geventhttpclient.httplib` has `RemoteDisconnected`.
+
 ## Benchmarks
 
 **These numbers measure client-side CPU efficiency (HTTP parsing and per-request overhead), not

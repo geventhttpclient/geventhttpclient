@@ -4,9 +4,11 @@ from typing import Any, Self
 
 import gevent.socket
 
-from geventhttpclient._parser import HTTPParseError as HTTPParseError  # noqa: PLC0414
 from geventhttpclient._parser import HTTPResponseParser
 from geventhttpclient.connectionpool import ConnectionPool
+from geventhttpclient.errors import HTTPConnectionClosed as HTTPConnectionClosed  # noqa: PLC0414
+from geventhttpclient.errors import HTTPParseError as HTTPParseError  # noqa: PLC0414
+from geventhttpclient.errors import HTTPProtocolViolationError as HTTPProtocolViolationError  # noqa: PLC0414
 from geventhttpclient.header import Headers
 
 HEADER_STATE_INIT = 0
@@ -17,14 +19,6 @@ HEADER_STATE_DONE = 3
 
 def copy(data: bytes | bytearray) -> bytes:
     return bytes(data)
-
-
-class HTTPConnectionClosed(HTTPParseError):
-    pass
-
-
-class HTTPProtocolViolationError(HTTPParseError):
-    pass
 
 
 class HTTPResponse(HTTPResponseParser):

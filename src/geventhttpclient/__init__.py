@@ -9,17 +9,39 @@ except ImportError:  # source tree without a build step
 from geventhttpclient.api import delete, get, head, options, patch, post, put, request
 from geventhttpclient.auth import BasicAuth
 from geventhttpclient.client import HTTPClient
+from geventhttpclient.errors import (
+    BadStatusCode,
+    ConnectionError,
+    ConnectTimeoutError,
+    EmptyResponse,
+    HTTPConnectionClosed,
+    HTTPParseError,
+    HTTPProtocolViolationError,
+    InvalidURL,
+    RetriesExceeded,
+    UnrewoundBodyError,
+    UnsupportedRedirectSchemeError,
+)
 from geventhttpclient.requests import Session
-from geventhttpclient.response import HTTPParseError as HTTPParseError
 from geventhttpclient.url import URL
 from geventhttpclient.useragent import UserAgent
 
 __all__ = [
     "URL",
+    "BadStatusCode",
     "BasicAuth",
+    "ConnectTimeoutError",
+    "ConnectionError",
+    "EmptyResponse",
     "HTTPClient",
+    "HTTPConnectionClosed",
     "HTTPParseError",
+    "HTTPProtocolViolationError",
+    "InvalidURL",
+    "RetriesExceeded",
     "Session",
+    "UnrewoundBodyError",
+    "UnsupportedRedirectSchemeError",
     "UserAgent",
     "__version__",
     "delete",
