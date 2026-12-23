@@ -944,13 +944,41 @@ def test_build_request_allows_empty_and_tab_header_values():
 
 @pytest.mark.parametrize(
     "value",
-    ["bar\r\nX-Evil: injected", "bar\nX-Evil: injected", "bar\rX-Evil: injected", "foo\x00bar"],
+    [
+        "bar\r\nX-Evil: injected",
+        "bar\nX-Evil: injected",
+        "bar\rX-Evil: injected",
+        "foo\x00bar",
+        b"bar\r\nX-Evil: injected",
+    ],
+    ids=["crlf", "lf", "cr", "nul", "bytes-crlf"],
 )
 def test_build_request_rejects_header_value_injection(value):
     """RFC 9110 section 5.5: field values carry no CR/LF; without the check
     a value smuggles extra headers into the request head."""
     client = HTTPClient("localhost", port=1)  # never connects
     with pytest.raises(ValueError):
+        client._build_request("GET", "/", b"", {"X-Foo": value})
+
+
+class _ValueWithLineBreak:
+    def __str__(self):
+        return "bar\r\nX-Evil: injected"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(_ValueWithLineBreak(), id="object-with-line-break"),
+        pytest.param(1.5, id="float"),
+        pytest.param({"a": "b"}, id="dict"),
+    ],
+)
+def test_build_request_rejects_header_value_of_other_type(value):
+    """Like http.client, a header value is a str, bytes or an int; the
+    str() of anything else is not checked and not sent."""
+    client = HTTPClient("localhost", port=1)  # never connects
+    with pytest.raises(TypeError):
         client._build_request("GET", "/", b"", {"X-Foo": value})
 
 
@@ -1117,13 +1145,21 @@ def test_client_rejects_a_none_default_header_value():
         HTTPClient(*LISTENER, headers={"X-None": None})
 
 
-def test_client_sends_other_value_types_as_strings():
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(7, "7", id="int"),
+        pytest.param(b"abc", "abc", id="bytes"),
+        pytest.param(b"K\xf6ln", "K\xf6ln", id="bytes-latin-1"),
+    ],
+)
+def test_client_sends_other_value_types_as_strings(value, expected):
     with header_echo_server() as received:
         client = HTTPClient(*LISTENER)
-        client.get("/", headers={"X-Int": 7})
+        client.get("/", headers={"X-Value": value})
         client.close()
     headers = parse_request_headers(received[0])
-    assert headers["x-int"] == "7"
+    assert headers["x-value"] == expected
 
 
 def test_request_head_rejects_a_none_header_value():

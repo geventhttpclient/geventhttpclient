@@ -10,7 +10,12 @@ import gevent.socket
 
 from geventhttpclient import __version__
 from geventhttpclient.connectionpool import ConnectionPool, SSLConnectionPool
-from geventhttpclient.header import Headers, HeadersDataType, check_header_values
+from geventhttpclient.header import (
+    Headers,
+    HeadersDataType,
+    check_header_values,
+    format_header_value,
+)
 from geventhttpclient.response import (
     HTTPConnectionClosed,
     HTTPParseError,
@@ -20,12 +25,9 @@ from geventhttpclient.response import (
 from geventhttpclient.url import URL
 
 # RFC 9110 section 9.1 and section 5.1: a method and a header field name
-# are tokens. Section 5.5: a field value carries no CR and no LF - request
-# smuggling builds on exactly those bytes (RFC 9112 section 5.2 deprecates
-# folding). Section 3: a request target carries no whitespace and no
+# are tokens. Section 3: a request target carries no whitespace and no
 # control characters.
 _TOKEN_RE = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
-_FIELD_VALUE_RE = re.compile(r"\A[\t\x20-\x7e\x80-\xff]*\Z")
 _REQUEST_TARGET_RE = re.compile(r"\A[^\x00-\x20\x7f]*\Z")
 
 # RFC 9110 section 9.2.1: GET, HEAD, OPTIONS, TRACE, PUT and DELETE are the
@@ -141,7 +143,7 @@ def _is_chunked_transfer_requested(header_fields: Headers) -> bool:
     codings = [
         coding.strip().lower()
         for value in header_fields.getlist(HEADER_TRANSFER_ENCODING)
-        for coding in str(value).split(",")
+        for coding in format_header_value(HEADER_TRANSFER_ENCODING, value).split(",")
     ]
     if not codings or codings == [TRANSFER_ENCODING_IDENTITY]:
         return False
@@ -156,7 +158,10 @@ def _check_content_length(header_fields: Headers, body_length: int | None) -> No
     """Raise a ValueError if the Content-Length of the caller is not the length
     of the body. RFC 9112 section 6.3: the server would read the rest of the
     body as the next request, or wait for bytes that never come."""
-    values = [str(value).strip() for value in header_fields.getlist(HEADER_CONTENT_LENGTH)]
+    values = [
+        format_header_value(HEADER_CONTENT_LENGTH, value).strip()
+        for value in header_fields.getlist(HEADER_CONTENT_LENGTH)
+    ]
     if values != [str(body_length)]:
         raise ValueError(
             f"Content-Length {', '.join(values)!r} does not match the body length {body_length}"
@@ -184,7 +189,10 @@ def _uses_chunked_transfer(
 def _requests_100_continue(header_fields: HeadersDataType) -> bool:
     """Check whether the merged headers request `Expect: 100-continue`."""
     for field, value in header_fields.items():
-        if field.lower() == HEADER_EXPECT.lower() and EXPECT_100_CONTINUE in str(value).lower():
+        if (
+            field.lower() == HEADER_EXPECT.lower()
+            and EXPECT_100_CONTINUE in format_header_value(field, value).lower()
+        ):
             return True
     return False
 
@@ -464,13 +472,9 @@ class HTTPClient:
         for field, value in header_fields.items():
             if not isinstance(field, str) or not _TOKEN_RE.fullmatch(field):
                 raise ValueError(f"invalid header field name {field!r}")
-            if value is None:
-                # the last guard before the wire: a None value would end up
-                # as the literal string "None" on the wire
-                raise TypeError(f"Header value must be str or bytes, not NoneType: {field!r}")
-            if isinstance(value, str) and not _FIELD_VALUE_RE.fullmatch(value):
-                raise ValueError(f"invalid value for header field {field!r}: {value!r}")
-            request += field + FIELD_VALUE_SEP + str(value) + CRLF
+            # the last guard before the wire, also for the values that
+            # entered the headers without check_header_values
+            request += field + FIELD_VALUE_SEP + format_header_value(field, value) + CRLF
         request += CRLF
         return request
 
