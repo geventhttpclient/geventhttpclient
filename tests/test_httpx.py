@@ -2,19 +2,23 @@
 
 import base64
 import gzip
+import socket
 from datetime import timedelta
 
+import gevent.event
 import pytest
 
 from geventhttpclient import httpx
 from geventhttpclient.httpx import (
     Client,
     ConnectError,
+    ConnectTimeout,
     HTTPError,
     HTTPStatusError,
+    ReadTimeout,
     TooManyRedirects,
 )
-from tests.common import LISTENER, wsgiserver
+from tests.common import LISTENER, read_headers, server, wsgiserver
 
 BASE = f"http://127.0.0.1:{LISTENER[1]}"
 
@@ -210,22 +214,79 @@ def test_elapsed_and_cookies_are_inherited_from_requests_surface():
         assert {cookie.name for cookie in response.cookies} == {"a", "b"}
 
 
-def test_connection_error_is_translated():
-    import socket
-
+def _dead_port_url():
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     dead_port = probe.getsockname()[1]
     probe.close()
-
-    with Client(max_retries=0) as client, pytest.raises(ConnectError):
-        client.request("GET", f"http://127.0.0.1:{dead_port}/")
+    return f"http://127.0.0.1:{dead_port}/"
 
 
-def test_none_header_value_raises_a_type_error():
-    # httpx rejects a header whose value is None, it does not leave it out
-    with Client() as client, pytest.raises(TypeError):
-        client.request("GET", BASE, headers={"X-None": None})
+_TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
+
+
+@pytest.mark.parametrize(
+    ("method", "make_url", "client_kwargs", "expected"),
+    [
+        # default timeouts: Windows retries a connect to a closed port for
+        # about 2 s before it reports the refusal
+        ("GET", _dead_port_url, {"max_retries": 0}, ConnectError),
+        # the server never answers the TLS handshake
+        ("GET", lambda: f"https://127.0.0.1:{LISTENER[1]}/", _TIMEOUTS, ConnectTimeout),
+        ("GET", lambda: BASE, _TIMEOUTS, ReadTimeout),
+        ("POST", lambda: BASE, _TIMEOUTS, ReadTimeout),
+    ],
+    ids=["refused", "connect-timeout", "read-timeout-get", "read-timeout-post"],
+)
+def test_engine_errors_are_translated(method, make_url, client_kwargs, expected):
+    release = gevent.event.Event()
+
+    with server(lambda sock, addr: release.wait(5)):
+        with Client(**client_kwargs) as client, pytest.raises(expected):
+            client.request(method, make_url())
+        release.set()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        # httpx rejects a header whose value is None, it does not leave it out
+        ({"headers": {"X-None": None}}, TypeError),
+        ({"headers": {"X-Split": "a\r\nb"}}, ValueError),
+        ({"data": "a=1", "files": {"f": b"x"}}, ValueError),
+    ],
+    ids=["none-header-value", "header-value-with-crlf", "str-data-with-files"],
+)
+def test_invalid_request_raises_its_own_error(kwargs, expected):
+    with Client() as client, pytest.raises(expected) as raised:
+        client.request("POST", BASE, **kwargs)
+    assert not isinstance(raised.value, HTTPError)
+
+
+@pytest.mark.parametrize(
+    "interruption", [gevent.GreenletExit(), gevent.Timeout()], ids=["killed", "callers-timeout"]
+)
+def test_interruption_is_raised_as_it_is(interruption):
+    requested = gevent.event.Event()
+    release = gevent.event.Event()
+
+    def handler(sock, addr):
+        read_headers(sock)
+        requested.set()
+        release.wait(5)
+
+    def fetch(client):
+        try:
+            client.request("GET", BASE)
+        except BaseException as error:
+            return error
+
+    with server(handler), Client() as client:
+        fetching = gevent.spawn(fetch, client)
+        requested.wait(5)
+        fetching.kill(interruption)
+        release.set()
+    assert fetching.value is interruption
 
 
 def test_none_default_header_value_raises_a_type_error():

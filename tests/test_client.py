@@ -16,8 +16,8 @@ from geventhttpclient.client import (
     IDEMPOTENT_METHODS,
     METHOD_GET,
     HTTPClient,
-    _may_retry_after_send_error,
     _rewind_body,
+    is_idempotent,
 )
 from geventhttpclient.connectionpool import ConnectionPool
 from geventhttpclient.header import Headers
@@ -886,10 +886,10 @@ def test_build_request_rejects_protocol_relative_request_uri():
 def test_send_retry_is_limited_to_idempotent_methods():
     """RFC 9110 section 9.2.1: exactly these methods are idempotent."""
     assert IDEMPOTENT_METHODS == {"GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"}
-    assert _may_retry_after_send_error("GET")
-    assert _may_retry_after_send_error("put")
-    assert not _may_retry_after_send_error("POST")
-    assert not _may_retry_after_send_error("PATCH")
+    assert is_idempotent("GET")
+    assert is_idempotent("put")
+    assert not is_idempotent("POST")
+    assert not is_idempotent("PATCH")
 
 
 def test_broken_connection_after_full_send_is_not_retried_for_post():

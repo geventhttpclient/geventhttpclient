@@ -19,11 +19,11 @@ import brotli
 import gevent
 
 from geventhttpclient.client import (
-    IDEMPOTENT_METHODS,
     HTTPClient,
     HTTPClientPool,
     _get_body_position,
     _rewind_body,
+    is_idempotent,
 )
 from geventhttpclient.header import (
     Headers,
@@ -568,12 +568,17 @@ class UserAgent:
     ) -> None:
         self.close()
 
-    def _may_retry(self, request: CompatRequest) -> bool:
-        """RFC 9110 section 9.2.2: a client SHOULD NOT automatically retry a
-        request with a non-idempotent method - the previous behavior retried
-        POST and PATCH on timeout, EPIPE, ECONNRESET and empty responses,
-        which can execute such a request twice."""
-        return request.method in IDEMPOTENT_METHODS
+    def _prepare_retry(self, request: CompatRequest, payload_started: bool) -> bool:
+        """Rewind the payload of a failed request for one more attempt. Returns
+        False if the request must not or cannot be sent again.
+
+        RFC 9110 section 9.2.2: a request with a non-idempotent method is not
+        retried automatically. A request is sent again only with its whole
+        payload.
+        """
+        return is_idempotent(request.method) and (
+            not payload_started or _rewind_body(request.payload, request._payload_position)
+        )
 
     def _verify_status(self, status_code: int, url: str | URL | None = None) -> None:
         """Hook for subclassing"""
@@ -585,9 +590,10 @@ class UserAgent:
         return it to continue retries and save the error, when retries
         exceed the limit.
         Temporary errors should be swallowed here for automatic retries.
+        A gevent.Timeout is the deadline of the caller and is raised.
         """
         if (
-            isinstance(e, (socket.timeout, gevent.Timeout))
+            isinstance(e, socket.timeout)
             or isinstance(e, socket.error)
             and e.errno
             in {
@@ -694,12 +700,11 @@ class UserAgent:
         last_error: BaseException | None = None
         payload_started = False
         for retry in range(max_retries + 1):
-            if payload_started and not _rewind_body(req.payload, req._payload_position):
-                # what is left of the payload is not what was to be sent
-                return self._handle_retries_exceeded(url, last_error=last_error)
-            if retry > 0 and self.retry_delay:
-                # Don't wait the first time and skip if no delay specified
-                gevent.sleep(self.retry_delay)
+            if retry > 0:
+                if not self._prepare_retry(req, payload_started):
+                    return self._handle_retries_exceeded(url, last_error=last_error)
+                if self.retry_delay:
+                    gevent.sleep(self.retry_delay)
             for _ in range(max_redirects + 1):
                 if self.cookiejar is not None:
                     self.cookiejar.add_cookie_header(req)
@@ -717,8 +722,6 @@ class UserAgent:
                     last_error = self._handle_error(e, url=req.url)
                     # _handle_error returning means it wants this retried
                     payload_started = getattr(e, "body_started", True)
-                    if not self._may_retry(req):
-                        raise self._handle_retries_exceeded(url, last_error=last_error)
                     break  # Continue with next retry
 
                 # We received a response
@@ -776,12 +779,9 @@ class UserAgent:
                         break
                     else:
                         if not ret:
-                            # reusing the name bound by the except block above,
-                            # which python deletes once the handler is left
-                            e = EmptyResponse(url, "Empty response body received")  # type: ignore[misc]
-                            if not self._may_retry(req):
-                                raise self._handle_retries_exceeded(url, last_error=e)  # type: ignore[misc]
-                            last_error = self._handle_error(e, url=req.url)  # type: ignore[misc]
+                            last_error = self._handle_error(
+                                EmptyResponse(url, "Empty response body received"), url=req.url
+                            )
                             break
                         else:
                             return ret

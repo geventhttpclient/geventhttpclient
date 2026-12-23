@@ -32,6 +32,11 @@ except AttributeError:  # Windows has no poll(), but its select() has no such li
     _poll = None
 
 
+class ConnectTimeoutError(TimeoutError):
+    """Connecting to the server, including a proxy tunnel and the TLS
+    handshake, timed out."""
+
+
 class ConnectionPool:
     DEFAULT_CONNECTION_TIMEOUT = 5.0
     DEFAULT_NETWORK_TIMEOUT = 5.0
@@ -136,7 +141,12 @@ class ConnectionPool:
 
             try:
                 sock.settimeout(self.connection_timeout)
-                sock = self._connect_socket(sock, sock_info[-1])
+                try:
+                    sock = self._connect_socket(sock, sock_info[-1])
+                except TimeoutError as e:
+                    raise ConnectTimeoutError(
+                        f"connecting to {self._connection_host}:{self._connection_port} timed out"
+                    ) from e
                 self.after_connect(sock)
                 sock.settimeout(self.network_timeout)
                 return sock

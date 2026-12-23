@@ -32,6 +32,7 @@ from tests.common import (
     TEST_PORT,
     check_upload,
     parse_request_headers,
+    read_headers,
     recording_app,
     server,
     wsgiserver,
@@ -251,6 +252,36 @@ def test_one_shot_payload_is_retried_after_a_connect_timeout(monkeypatch):
         response = UserAgent().urlopen(LISTENER_URL, method="PUT", payload=iter([b"abc"]))
         assert response.status_code == 200
     assert len(attempts) == 2
+
+
+@pytest.mark.parametrize(
+    ("sent", "fetch"),
+    [
+        (b"", lambda agent, path: agent.urlopen(LISTENER_URL)),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+            lambda agent, path: agent.download(LISTENER_URL, path),
+        ),
+    ],
+    ids=["urlopen-waiting-for-the-head", "download-reading-the-body"],
+)
+def test_callers_timeout_is_raised_and_not_retried(tmp_path, sent, fetch):
+    connections = []
+    release = gevent.event.Event()
+
+    def handler(sock, addr):
+        connections.append(addr)
+        read_headers(sock)
+        sock.sendall(sent)
+        release.wait(5)
+
+    deadline = gevent.Timeout(0.1)
+    with server(handler):
+        with pytest.raises(gevent.Timeout) as raised, deadline:
+            fetch(UserAgent(max_retries=1), tmp_path / "download.bin")
+        release.set()
+    assert raised.value is deadline
+    assert len(connections) == 1
 
 
 def _redirect_307_app(bodies):
@@ -1042,26 +1073,33 @@ def test_full_url_assignment_reparses_the_request():
     assert (request.type, request.selector) == ("https", "/q")
 
 
-def empty_body_handler(attempts: list):
-    def handler(env, start_response):
-        attempts.append(1)
-        start_response("200 OK", [("Content-Type", "text/plain")])
-        return [b""]
-
-    return handler
-
-
-def test_post_is_not_retried_on_empty_response():
+@pytest.mark.parametrize(
+    ("method", "attempts"), [("GET", 3), ("POST", 1)], ids=["get-is-retried", "post-is-not"]
+)
+@pytest.mark.parametrize(
+    "sent",
+    [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ],
+    ids=["empty-body", "body-timeout", "unwanted-status"],
+)
+def test_only_idempotent_requests_are_retried(sent, method, attempts):
     """RFC 9110 section 9.2.2: a non-idempotent request must not be retried
     automatically - the first attempt may have been executed already."""
-    attempts: list = []
-    with wsgiserver(empty_body_handler(attempts)), pytest.raises(RetriesExceeded):
-        UserAgent(max_retries=3).urlopen(LISTENER_URL, method="POST", to_string=True)
-    assert len(attempts) == 1
+    connections = []
+    release = gevent.event.Event()
 
+    def handler(sock, addr):
+        connections.append(addr)
+        read_headers(sock)
+        sock.sendall(sent)
+        release.wait(5)
 
-def test_get_is_still_retried_on_empty_response():
-    attempts: list = []
-    with wsgiserver(empty_body_handler(attempts)), pytest.raises(RetriesExceeded):
-        UserAgent(max_retries=2).urlopen(LISTENER_URL, to_string=True)
-    assert len(attempts) == 3
+    agent = _RetryingUserAgent(max_retries=2, network_timeout=0.1)
+    with server(handler):
+        with pytest.raises(RetriesExceeded):
+            agent.urlopen(LISTENER_URL, method=method, to_string=True)
+        release.set()
+    assert len(connections) == attempts

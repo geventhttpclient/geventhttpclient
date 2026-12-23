@@ -20,8 +20,10 @@ from urllib.parse import urljoin
 
 from geventhttpclient import useragent
 from geventhttpclient.auth import BasicAuth, resolve_auth
+from geventhttpclient.connectionpool import ConnectTimeoutError
 from geventhttpclient.header import HeadersDataType, copy_headers
 from geventhttpclient.requests import RequestsResponse, Session
+from geventhttpclient.response import HTTPParseError
 from geventhttpclient.url import URL, ParamsDataType
 from geventhttpclient.useragent import CompatRequest, FilesInput, Payload
 
@@ -155,8 +157,18 @@ class InvalidURL(HTTPError):
     """The URL could not be parsed."""
 
 
+# The errors of the engine that _translate turns into the httpx hierarchy. Any
+# other error, like a ValueError for a header value or the gevent.Timeout of
+# the caller, is raised as it is.
+_ENGINE_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    HTTPParseError,
+    useragent.ConnectionError,
+)
+
 _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
-    (TimeoutError, TimeoutException),
+    (ConnectTimeoutError, ConnectTimeout),
+    (TimeoutError, ReadTimeout),
     (useragent.BadStatusCode, HTTPStatusError),
     (useragent.RetriesExceeded, TransportError),
     (useragent.UnrewoundBodyError, TransportError),
@@ -171,16 +183,23 @@ def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError
         if error._request is None:
             error._request = request
         return error
-    if isinstance(error, useragent.RetriesExceeded) and "Redirection limit" in str(error):
-        translated: HTTPError = TooManyRedirects(str(error), request=request)
-        translated.__cause__ = error
-        return translated
+    if isinstance(error, useragent.RetriesExceeded):
+        if "Redirection limit" in str(error):
+            translated: HTTPError = TooManyRedirects(str(error), request=request)
+            translated.__cause__ = error
+            return translated
+        original = getattr(error, "original", None)
+        if original is not None:
+            # the error of the last attempt says what went wrong
+            translated = _translate(original, request)
+            translated.__cause__ = error
+            return translated
     for base, target in _TRANSLATIONS:
         if isinstance(error, base):
             translated = target(f"{type(error).__name__}: {error}", request=request)
             translated.__cause__ = error
             return translated
-    # OSError covers socket.timeout (pre-3.10 alias), EPIPE/ECONNRESET & co.
+    # OSError covers EPIPE, ECONNRESET and the like
     translated = NetworkError(f"{type(error).__name__}: {error}", request=request)
     translated.__cause__ = error
     return translated
@@ -427,13 +446,7 @@ class Client(Session):
                     allow_redirects=bool(follow_redirects),
                 ),
             )
-        except HTTPError:
-            raise
-        except TypeError:
-            # a programming error, not a transport error: httpx raises
-            # those as they are
-            raise
-        except BaseException as error:  # noqa: BLE001 - translated into the hierarchy below
+        except _ENGINE_ERRORS as error:
             translated = _translate(error, None)
             if translated._request is None:
                 translated._request = getattr(error, "request", None)
