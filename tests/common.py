@@ -90,6 +90,40 @@ def header_echo_server():
         yield received
 
 
+@contextmanager
+def keep_alive_server(body=b"ok", response_headers=b"", close_after_response=False):
+    """Answer GET requests on persistent connections and collect the connections.
+
+    Yields a list with the peer address of every accepted connection. A
+    connection is closed after a response when the request or the response
+    carries "Connection: close", or always with ``close_after_response``,
+    which stands for a server that closes an idle connection.
+    """
+    accepted = []
+
+    def handler(sock, addr):
+        accepted.append(addr)
+        data = b""
+        while True:
+            while b"\r\n\r\n" not in data:
+                block = sock.recv(4096)
+                if not block:
+                    return
+                data += block
+            head, data = data.split(b"\r\n\r\n", 1)
+            sock.sendall(
+                b"HTTP/1.1 200 OK\r\n%sContent-Length: %d\r\n\r\n%s"
+                % (response_headers, len(body), body)
+            )
+            closes = b"connection: close" in (head + b"\r\n" + response_headers).lower()
+            if closes or close_after_response:
+                sock.close()
+                return
+
+    with server(handler):
+        yield accepted
+
+
 def parse_request_headers(head: str) -> dict[str, str]:
     """The headers of a raw request head, lowercased names, stripped values."""
     headers = {}

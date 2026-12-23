@@ -14,7 +14,7 @@ import pytest
 
 import geventhttpclient.httplib
 from geventhttpclient import httplib2
-from tests.common import LISTENER_URL, wsgiserver
+from tests.common import LISTENER_URL, keep_alive_server, wsgiserver
 
 httplib2_module = pytest.importorskip("httplib2")
 
@@ -83,6 +83,24 @@ def test_not_found_comes_back_as_a_response():
             response, content = client.request(LISTENER_URL + "missing")
             assert response.status == 404
             assert content == b"gone"
+
+
+@pytest.mark.parametrize(
+    ("close_after_response", "connections"),
+    [(False, 1), (True, 2)],
+    ids=["keep-alive", "closed-by-server"],
+)
+def test_connection_is_kept_alive_until_the_server_closes_it(close_after_response, connections):
+    """httplib2 sends a request again on a new connection when the server
+    closed the kept alive one."""
+    keep_alive = keep_alive_server(close_after_response=close_after_response)
+    with keep_alive as accepted, gevent.Timeout(5):
+        client = httplib2_module.Http()
+        for _ in range(2):
+            response, content = client.request(LISTENER_URL)
+            assert (response.status, content) == (200, b"ok")
+        client.close()
+    assert len(accepted) == connections
 
 
 def test_constructor_kwargs_reach_the_pooled_clients():

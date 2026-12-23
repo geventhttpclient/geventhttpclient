@@ -193,11 +193,28 @@ class HTTPResponse(response.HTTPSocketResponse):
         return self.status_code
 
 
+def _has_close_option(field: str | bytes, values: tuple[Any, ...]) -> bool:
+    """Return whether a header field is a Connection field with the "close" option.
+
+    See RFC 9112 section 9.6.
+    """
+    name = field.decode("ascii") if isinstance(field, bytes) else field
+    if name.lower() != "connection":
+        return False
+    for value in values:
+        text = value.decode("latin-1") if isinstance(value, bytes) else str(value)
+        if any(option.strip().lower() == "close" for option in text.split(",")):
+            return True
+    return False
+
+
 class HTTPConnection(http.client.HTTPConnection):
     # HTTPResponse here is ours, not http.client's, so no shared type
     response_class: Any = HTTPResponse
     source_address: Any = None
     _hidden_socket: gevent.socket.socket | None = None
+    #: whether the request being sent carries the "close" connection option
+    _request_closes_connection = False
 
     def connect(self) -> None:
         self.sock = gevent.socket.create_connection(
@@ -207,24 +224,36 @@ class HTTPConnection(http.client.HTTPConnection):
         if self._tunnel_host:  # type: ignore[attr-defined]
             self._tunnel()  # type: ignore[attr-defined]
 
-    def getresponse(self) -> HTTPResponse:  # type: ignore[override]
-        # For recent python versions urllib.request.AbstractHTTPHandler.do_open()
-        # insists on closing the socket prematurely, right after receiving a response.
-        # So in our case, right after just reading the HTTP headers, the socket gets
-        # killed. Therefore, we have two options:
-        #
-        # 1. We read everything into some buffer, before returning the response object
-        # 2. We stop do_open() from messing around with the socket
-        #
-        # As HTTPSocketResponse is not really intended to buffer big chunks of data,
-        # option two remains. Better ideas wellcome.
+    def putrequest(
+        self,
+        method: str,
+        url: str,
+        skip_host: bool = False,
+        skip_accept_encoding: bool = False,
+    ) -> None:
+        self._request_closes_connection = False
+        super().putrequest(method, url, skip_host, skip_accept_encoding)
 
-        if not self.sock and self._hidden_socket is not None:
-            self.sock = self._hidden_socket
-        resp = super().getresponse()
-        self._hidden_socket = self.sock
-        self.sock = None
-        return resp  # type: ignore[return-value]
+    def putheader(self, header: str | bytes, *values: Any) -> None:
+        super().putheader(header, *values)
+        if _has_close_option(header, values):
+            self._request_closes_connection = True
+
+    def getresponse(self) -> HTTPResponse:  # type: ignore[override]
+        """Return the response, keeping the socket for the next request.
+
+        The socket stays on the connection unless the request or the response
+        closes the connection. Then it is handed over to the response, which
+        reads its body from it, like http.client hands its socket over to a
+        response that closes the connection. urllib's do_open() sends
+        "Connection: close" and closes the socket of the connection right
+        after getresponse(), before the body is read.
+        """
+        resp: HTTPResponse = super().getresponse()  # type: ignore[assignment]
+        if self._request_closes_connection or not resp.should_keep_alive():
+            self._hidden_socket = self.sock
+            self.sock = None
+        return resp
 
     def close(self) -> None:
         if not self.sock and self._hidden_socket is not None:

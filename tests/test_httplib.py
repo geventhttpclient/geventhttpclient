@@ -6,7 +6,17 @@ import gevent
 import pytest
 
 from geventhttpclient.httplib import HTTPConnection, patched
-from tests.common import HTTPBIN_HOST, LISTENER, read_headers, server
+from tests.common import (
+    HTTPBIN_HOST,
+    LISTENER,
+    LISTENER_URL,
+    keep_alive_server,
+    read_headers,
+    server,
+)
+
+# larger than a read of the response, so the body is read after getresponse()
+BIG_BODY = b"x" * 65536
 
 
 def wrong_response_status_line(sock, addr):
@@ -134,6 +144,34 @@ def test_msg_items_are_a_reiterable_list():
         assert first == second
         assert ("set-cookie", "foo=bar") in first
         assert ("set-cookie", "baz=bar") in first
+
+
+@pytest.mark.parametrize(
+    ("request_headers", "response_headers", "connections"),
+    [
+        ({}, b"", 1),
+        ({"Connection": "close"}, b"", 2),
+        ({}, b"Connection: close\r\n", 2),
+    ],
+    ids=["keep-alive", "request-closes", "response-closes"],
+)
+def test_connection_is_kept_alive_unless_closed(request_headers, response_headers, connections):
+    with keep_alive_server(BIG_BODY, response_headers) as accepted, gevent.Timeout(5):
+        connection = HTTPConnection(*LISTENER)
+        for _ in range(2):
+            connection.request("GET", "/", headers=request_headers)
+            assert connection.getresponse().read() == BIG_BODY
+        connection.close()
+    assert len(accepted) == connections
+
+
+def test_urllib_reads_the_body_after_closing_the_connection():
+    """urllib's do_open() sends "Connection: close" and closes the socket of
+    the connection right after getresponse(), the response keeps reading."""
+    with keep_alive_server(BIG_BODY) as accepted, gevent.Timeout(5), patched():
+        for _ in range(2):
+            assert urllib.request.urlopen(LISTENER_URL).read() == BIG_BODY
+    assert len(accepted) == 2
 
 
 def test_patched():
