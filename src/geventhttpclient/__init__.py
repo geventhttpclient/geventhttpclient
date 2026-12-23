@@ -30,6 +30,7 @@ from geventhttpclient.errors import (
     UnrewoundBodyError,
     UnsupportedRedirectSchemeError,
     UnsupportedSchemeError,
+    WriteTimeoutError,
     _resolve_deprecated_name,
 )
 from geventhttpclient.requests import Session
@@ -60,6 +61,7 @@ __all__ = [
     "UnsupportedRedirectSchemeError",
     "UnsupportedSchemeError",
     "UserAgent",
+    "WriteTimeoutError",
     "__version__",
     "delete",
     "get",

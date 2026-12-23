@@ -153,7 +153,8 @@ and bases: `HTTPError`, `RequestError`, `TransportError`, `NetworkError` (`Conne
 (no `HTTPError`, like in `httpx`), `StreamError` and `StreamConsumed`. The error of the engine is
 the `__cause__`. Like in `httpx`, a URL without a scheme or with one other than `http` and `https`,
 also in a redirect, raises `UnsupportedProtocol`, and a URL that cannot be parsed `InvalidURL`. A
-failed TLS handshake raises `ConnectError`, a malformed or cut off response `RemoteProtocolError`.
+failed TLS handshake raises `ConnectError`, a malformed or cut off response `RemoteProtocolError`,
+a request that the server does not read in time `WriteTimeout`.
 The body accesses, `read()`, `.content`, `.text`, `.json()` and the iterators, raise these
 exceptions too: a timeout `ReadTimeout`, a broken connection `ReadError`.
 
@@ -345,6 +346,9 @@ root as well:
   - `HTTPProtocolViolationError`: the server sent data after the end of the response
 - `ConnectTimeoutError` (a `TimeoutError`): connecting, including a proxy tunnel and the TLS
   handshake, timed out
+- `WriteTimeoutError` (a `TimeoutError`): sending the request, its body included, timed out;
+  `geventhttpclient.httpx` raises `httpx.WriteTimeout`, and the requests-compatible `Session` its
+  `ReadTimeout`, as requests has no class for it
 - `HostResolutionError` (a `socket.gaierror`): the host or the proxy resolved to no address; the
   requests-compatible `Session` raises its `ConnectionError`, `geventhttpclient.httpx` raises
   `httpx.ConnectError`, as for any failed name resolution

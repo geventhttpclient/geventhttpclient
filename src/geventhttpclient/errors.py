@@ -36,6 +36,7 @@ __all__ = [
     "UnrewoundBodyError",
     "UnsupportedRedirectSchemeError",
     "UnsupportedSchemeError",
+    "WriteTimeoutError",
 ]
 
 
@@ -60,6 +61,10 @@ class HostResolutionError(socket.gaierror):
 class PoolClosedError(RuntimeError):
     """The connection pool of a client is closed, also while a request waited
     for a connection from it. It is a RuntimeError, which it was before."""
+
+
+class WriteTimeoutError(TimeoutError):
+    """Sending the request, its body included, timed out."""
 
 
 class InvalidURL(ValueError):

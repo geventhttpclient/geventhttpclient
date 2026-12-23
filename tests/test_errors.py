@@ -17,6 +17,7 @@ ERRORS = [
     ("HTTPConnectionClosed", "response", (errors.HTTPParseError,)),
     ("HTTPProtocolViolationError", "response", (errors.HTTPParseError,)),
     ("ConnectTimeoutError", "connectionpool", (TimeoutError,)),
+    ("WriteTimeoutError", "errors", (TimeoutError,)),
     ("HostResolutionError", "errors", (socket.gaierror,)),
     ("PoolClosedError", "errors", (RuntimeError,)),
     ("InvalidURL", "url", (ValueError,)),

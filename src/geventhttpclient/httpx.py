@@ -227,6 +227,7 @@ _ENGINE_ERRORS: tuple[type[Exception], ...] = (
 _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
     (errors.ProxyError, ProxyError),
     (errors.ConnectTimeoutError, ConnectTimeout),
+    (errors.WriteTimeoutError, WriteTimeout),
     (TimeoutError, ReadTimeout),
     (errors.BadStatusCode, HTTPStatusError),
     (errors.RetriesExceeded, TransportError),
@@ -251,8 +252,11 @@ def _translate(
     """Wrap one of the engine's errors into the httpx-named hierarchy.
 
     is_body_access tells that the error comes from reading the body of a
-    response; like in httpx, a broken connection is then a ReadError.
+    response; like in httpx, a broken connection is then a ReadError. request
+    defaults to the one the engine attached to the error.
     """
+    if request is None:
+        request = getattr(error, "request", None)
     if isinstance(error, HTTPError):
         if error._request is None:
             error._request = request
@@ -288,11 +292,8 @@ def _translate(
 def _raise_translated(
     error: BaseException, request: CompatRequest | None, *, is_body_access: bool = False
 ) -> NoReturn:
-    """Raise the httpx exception for one of the _ENGINE_ERRORS; request
-    defaults to the one the engine attached to the error."""
+    """Raise the httpx exception for one of the _ENGINE_ERRORS."""
     translated = _translate(error, request, is_body_access=is_body_access)
-    if isinstance(translated, HTTPError) and translated._request is None:
-        translated._request = getattr(error, "request", None)
     raise translated from translated.__cause__
 
 

@@ -255,6 +255,7 @@ _TRANSLATED_ERRORS: tuple[type[Exception], ...] = (
 _TRANSLATIONS: tuple[tuple[type[Exception], type[RequestException]], ...] = (
     (errors.ProxyError, ProxyError),
     (errors.ConnectTimeoutError, ConnectTimeout),
+    # a WriteTimeoutError too, for which requests has no class of its own
     (TimeoutError, ReadTimeout),
     (ssl.SSLError, SSLError),
     (errors.MissingSchemeError, MissingSchema),

@@ -555,6 +555,11 @@ _BODY_ACCESSES = {
 }
 
 
+def _post_unread_body(client):
+    # 64 MiB is more than the socket buffers of both sides take
+    client.post(BASE, content=b"x" * (64 * 1024 * 1024))
+
+
 def _get_and_access_body(name):
     def access(client):
         _BODY_ACCESSES[name](client.get(BASE))
@@ -598,6 +603,7 @@ def _get_and_access_body(name):
             for name in _BODY_ACCESSES
         ],
         (_TRUNCATED_BODY, "stall", _get_and_access_body("read"), ReadTimeout, TimeoutError),
+        (b"", "stall", _post_unread_body, httpx.WriteTimeout, errors.RetriesExceeded),
         (
             _TRUNCATED_BODY,
             "reset",
@@ -613,6 +619,7 @@ def _get_and_access_body(name):
         "bad-chunk-size",
         *[f"body-cut-off-{name}" for name in _BODY_ACCESSES],
         "body-read-timeout",
+        "write-timeout",
         "body-reset",
     ],
 )
