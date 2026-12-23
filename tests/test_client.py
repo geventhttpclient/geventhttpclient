@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import socket
 import sys
 
@@ -829,3 +830,34 @@ def test_request_head_rejects_a_none_header_value():
     with pytest.raises(TypeError):
         client._build_request("GET", "/", headers=headers)
     client.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="there is no fd limit in select()")
+def test_keep_alive_with_high_file_descriptors():
+    import resource
+
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if limits[1] != resource.RLIM_INFINITY and limits[1] < 2048:
+        pytest.skip("not enough file descriptors")
+    connections = []
+
+    def handler(sock, addr):
+        connections.append(addr)
+        while sock.recv(4096):
+            sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    resource.setrlimit(resource.RLIMIT_NOFILE, (2048, limits[1]))
+    fds = []
+    try:
+        while not fds or fds[-1] < 1024:
+            fds.append(os.open(os.devnull, os.O_RDONLY))
+        with server(handler):
+            client = HTTPClient(*LISTENER)
+            for _ in range(3):
+                assert client.get("/").status_code == 200
+            client.close()
+    finally:
+        for fd in fds:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+    assert len(connections) == 1
