@@ -1,6 +1,9 @@
+import gevent
 import gevent.ssl
+import pytest
 
-from tests.common import server
+from geventhttpclient import httplib
+from tests.common import LISTENER, server
 from tests.test_proxy import EXPECTED_AUTH, TARGET_HOST, proxy_client, read_request
 from tests.test_ssl import CERT, KEY
 
@@ -72,4 +75,22 @@ def test_https_via_proxy_without_auth():
         )
         response = client.get("/path")
         assert response.status_code == 200
+        assert response.read() == b"hello"
+
+
+@pytest.mark.parametrize(
+    ("expect_auth", "tunnel_headers"),
+    [(True, {"Proxy-Authorization": EXPECTED_AUTH.decode()}), (False, None)],
+    ids=["with-auth", "without-auth"],
+)
+def test_httplib_https_via_proxy(expect_auth, tunnel_headers):
+    context = gevent.ssl.SSLContext(gevent.ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=CERT)
+    context.check_hostname = False
+    with server(tls_proxy_handler(expect_auth)), gevent.Timeout(5):
+        connection = httplib.HTTPSConnection(*LISTENER, context=context)
+        connection.set_tunnel(TARGET_HOST, 443, headers=tunnel_headers)
+        connection.request("GET", "/path")
+        response = connection.getresponse()
+        assert response.status == 200
         assert response.read() == b"hello"

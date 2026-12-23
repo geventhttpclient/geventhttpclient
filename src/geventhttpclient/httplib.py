@@ -15,6 +15,8 @@ import gevent.ssl
 from geventhttpclient import connectionpool, header, response
 
 _UNKNOWN = getattr(http.client, "_UNKNOWN", "UNKNOWN")
+# taken before patch() replaces it with ours
+_HTTP_CLIENT_RESPONSE = http.client.HTTPResponse
 # the sentinel http.client uses for "inherit the global default timeout"
 _GLOBAL_DEFAULT_TIMEOUT: Any = getattr(socket, "_GLOBAL_DEFAULT_TIMEOUT", None)
 
@@ -101,10 +103,12 @@ class HTTPResponse(response.HTTPSocketResponse):
     # only checks hasattr(fp, "fp") and would then read our already-dechunked
     # payload as raw chunked wire format through read_chunked(). Without it,
     # urllib3 falls back to plain read() calls, which is the contract our
-    # parser fulfills. Nothing else reads it: httplib2 never touches it, the
-    # modern urllib.request paths do not, and the only remaining consumer is
-    # the deprecated URLopener's non-2xx error body on Python 3.11-3.13,
-    # which loses that error body (it used to receive the response itself).
+    # parser fulfills. HTTPConnection._tunnel() reads the proxy response with
+    # http.client's response instead. Nothing else reads it: httplib2 never
+    # touches it, the modern urllib.request paths do not, and the only
+    # remaining consumer is the deprecated URLopener's non-2xx error body on
+    # Python 3.11-3.13, which loses that error body (it used to receive the
+    # response itself).
 
     @property
     def version(self) -> int:  # type: ignore[override]
@@ -269,7 +273,7 @@ class HTTPConnection(http.client.HTTPConnection):
         )
         # private stdlib attributes, not covered by the typeshed declaration
         if self._tunnel_host:  # type: ignore[attr-defined]
-            self._tunnel()  # type: ignore[attr-defined]
+            self._tunnel()
 
     def putrequest(
         self,
@@ -285,6 +289,20 @@ class HTTPConnection(http.client.HTTPConnection):
         super().putheader(header, *values)
         if _has_close_option(header, values):
             self._request_closes_connection = True
+
+    def _tunnel(self) -> None:
+        """Set up the CONNECT tunnel, reading the proxy response with http.client's response.
+
+        http.client's _tunnel() reads the header fields of the proxy response
+        from response.fp, which our response has not (see the NOTE on it), and
+        our parser would wait for the end of a body after the 200 response.
+        """
+        response_class = self.response_class
+        self.response_class = _HTTP_CLIENT_RESPONSE
+        try:
+            super()._tunnel()  # type: ignore[misc]
+        finally:
+            self.response_class = response_class
 
     def getresponse(self) -> HTTPResponse:  # type: ignore[override]
         """Return the response, keeping the socket for the next request.
@@ -402,7 +420,7 @@ class HTTPSConnection(HTTPConnection):
         )
         if self._tunnel_host:  # type: ignore[attr-defined]
             self.sock = sock
-            self._tunnel()  # type: ignore[attr-defined]
+            self._tunnel()
         # through a proxy the tunnel is what the certificate has to name
         server_hostname: str = self._tunnel_host or self.host  # type: ignore[attr-defined]
         self.sock = gevent.ssl.SSLSocket(
