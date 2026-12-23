@@ -16,7 +16,7 @@ from gevent.socket import error as socket_error
 
 from geventhttpclient import HTTPClient, httplib
 from geventhttpclient.connectionpool import SSLConnectionPool
-from tests.common import LISTENER
+from tests.common import LISTENER, stop_server
 
 BASEDIR = os.path.dirname(__file__)
 KEY = os.path.join(BASEDIR, "server.key")
@@ -48,8 +48,7 @@ def sslserver(handler, backlog=1):
         if not exception_queue.empty():
             raise exception_queue.get()
     finally:
-        server.stop()
-        gevent.sleep(0.001)
+        stop_server(server)
 
 
 @contextmanager
