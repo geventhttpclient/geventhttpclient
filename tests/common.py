@@ -26,16 +26,33 @@ LISTENER_URL = f"http://{TEST_HOST}:{TEST_PORT}/"
 HTTPBIN_HOST = "httpbingo.org"  # this might be exchanged with a self-hosted version
 
 
+def _shut_down_sending(sock):
+    """End the response of a handler with a FIN right away.
+
+    A response without Content-Length ends with the connection. The server
+    closes the socket only after the handler, and on Windows the FIN of that
+    close can come late enough for a client to time out waiting for the end
+    of the body.
+    """
+    try:
+        sock.shutdown(socket.SHUT_WR)
+    except OSError:
+        # already closed or reset by the handler or the client
+        pass
+
+
 @contextmanager
 def server(handler):
     exception_queue = gevent.queue.Queue()
 
-    def wrapped_handler(env, start_response):
+    def wrapped_handler(sock, addr):
         try:
-            return handler(env, start_response)
+            return handler(sock, addr)
         except Exception as e:
             exception_queue.put(e)
             raise
+        finally:
+            _shut_down_sending(sock)
 
     server = gevent.server.StreamServer(LISTENER, handle=wrapped_handler)
     server.start()
