@@ -558,11 +558,21 @@ def test_redirect_308():
         assert b"redirected_308" == resp.content
 
 
-def test_params():
+@pytest.mark.parametrize(
+    ("url", "params", "expected"),
+    [
+        (LISTENER_URL + "?param1=b", {"param2": "hello"}, b"param1=b&param2=hello"),
+        (URL(LISTENER_URL + "?param1=b"), {"param2": "hello"}, b"param1=b&param2=hello"),
+        (LISTENER_URL + "?param1=b", b"param2=hello", b"param1=b&param2=hello"),
+        (LISTENER_URL + "?param1=b", {}, b"param1=b"),
+    ],
+    ids=["str", "URL", "bytes-params", "empty-params"],
+)
+def test_params(url, params, expected):
     with wsgiserver(check_querystring()):
-        resp = UserAgent().urlopen(LISTENER_URL + "?param1=b", params={"param2": "hello"})
+        resp = UserAgent().urlopen(url, params=params)
         assert resp.status_code == 200
-        assert resp.content == b"param1=b&param2=hello"
+        assert resp.content == expected
 
 
 def test_params_quoted():

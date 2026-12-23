@@ -172,9 +172,8 @@ class CompatRequest(urllib.request.Request):
 
     def set_url(self, url: str | URL, params: ParamsDataType | None = None) -> None:
         if params:
-            self.url_split = URL(str(url), params=params)
-            self.url = str(self.url_split)
-        elif isinstance(url, URL):
+            url = URL(str(url), params=params)
+        if isinstance(url, URL):
             self.url = str(url)
             self.url_split = url
         else:

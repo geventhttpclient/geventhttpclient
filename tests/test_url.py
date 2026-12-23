@@ -366,7 +366,12 @@ def test_empty_params_leave_the_query_alone(params):
     assert str(URL("http://gevent.org/?a=1", params=params)) == "http://gevent.org/?a=1"
 
 
-@pytest.mark.parametrize("url", ["http://gevent.org/", "http://gevent.org/?a=1"])
-def test_bytes_params(url):
-    assert URL(url, params=b"b=2").query.endswith("b=2")
-    assert str(URL(url, params=b"b=2")) == str(URL(url, params="b=2"))
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://gevent.org/", "http://gevent.org/?b=2"),
+        ("http://gevent.org/?a=1", "http://gevent.org/?a=1&b=2"),
+    ],
+)
+def test_bytes_params(url, expected):
+    assert str(URL(url, params=b"b=2")) == expected
