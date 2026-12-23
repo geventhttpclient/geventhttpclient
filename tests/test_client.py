@@ -25,6 +25,7 @@ from geventhttpclient.response import HTTPConnectionClosed
 from tests.common import (
     HTTPBIN_HOST,
     LISTENER,
+    assert_pool_slot_is_free,
     check_upload,
     header_echo_server,
     parse_request_headers,
@@ -598,6 +599,29 @@ def test_response_context_manager(httpbin):
         assert response.status_code == 200
         r = response
     assert r._sock is None  # released
+
+
+def test_closed_client_refuses_requests_and_frees_the_pool_slot():
+    def handler(sock, addr):
+        read_headers(sock)
+        # the body is never sent, the response holds the only pool slot
+        sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: 2\r\n\r\n")
+        sock.recv(1)
+
+    with server(handler), gevent.Timeout(2):
+        client = HTTPClient(*LISTENER)
+        response = client.get("/")
+        waiting = gevent.spawn(client.get, "/")
+        gevent.sleep(0)  # let it wait for the slot
+        assert not waiting.ready()
+        client.close()
+        response.release()
+        with pytest.raises(RuntimeError):
+            waiting.get()
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                client.get("/")
+        assert_pool_slot_is_free(client)
 
 
 @pytest.mark.network
