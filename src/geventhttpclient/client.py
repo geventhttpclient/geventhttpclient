@@ -505,6 +505,7 @@ class HTTPClient:
             # bytes of the final response received while waiting for a
             # 100 Continue
             pre_buffered = b""
+            request_body_unsent = False
             send_broken = False
             try:
                 # the request head speaks latin-1, like the response header
@@ -528,6 +529,10 @@ class HTTPClient:
                         # the server rejected the request without an interim
                         # response, return it and do not send the body
                         pre_buffered = final_data
+                        # the server may still read the announced body, the
+                        # connection must not carry another request
+                        # (RFC 9110 section 10.1.1)
+                        request_body_unsent = chunked or bool(body)
                     else:
                         assert remainder is not None
                         # set before sending: a server which breaks the
@@ -587,6 +592,7 @@ class HTTPClient:
                     method=method.upper(),
                     headers_type=self.headers_type,
                     pre_buffered=pre_buffered,
+                    request_body_unsent=request_body_unsent,
                 )
             except retryable_errors:
                 # the response releases the socket itself also on errors; the

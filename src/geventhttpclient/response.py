@@ -35,9 +35,17 @@ class HTTPResponse(HTTPResponseParser):
     #: False if the response came before any of the request body was sent
     _body_started: bool = True
 
-    def __init__(self, method: str = "GET", headers_type: type[Headers] = Headers) -> None:
+    def __init__(
+        self,
+        method: str = "GET",
+        headers_type: type[Headers] = Headers,
+        request_body_unsent: bool = False,
+    ) -> None:
         super().__init__()
         self.method = method.upper()
+        # the request announced a body that was not sent: the server may still
+        # wait for it on the connection
+        self._request_body_unsent = request_body_unsent
         self.headers_complete = False
         self.message_begun = False
         self.message_complete = False
@@ -77,6 +85,7 @@ class HTTPResponse(HTTPResponseParser):
         """
         return (
             self._trailing_data_dropped
+            or self._request_body_unsent
             or not self.message_complete
             or self.parser_failed()
             or not super().should_keep_alive()
@@ -197,9 +206,12 @@ class HTTPSocketResponse(HTTPResponse):
         method: str = "GET",
         headers_type: type[Headers] = Headers,
         pre_buffered: bytes = b"",
+        request_body_unsent: bool = False,
         **kw: Any,
     ) -> None:
-        super().__init__(method=method, headers_type=headers_type)
+        super().__init__(
+            method=method, headers_type=headers_type, request_body_unsent=request_body_unsent
+        )
         self._sock: gevent.socket.socket | None = sock
         self.block_size = block_size
         self._read_headers(pre_buffered)
