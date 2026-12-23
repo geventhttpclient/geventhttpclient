@@ -13,6 +13,7 @@ from gevent.monkey import get_original
 from gevent.ssl import create_default_context
 
 from geventhttpclient.errors import ConnectTimeoutError as ConnectTimeoutError  # noqa: PLC0414
+from geventhttpclient.errors import ProxyError
 
 _certs = get_default_verify_paths()
 _CA_CERTS = _certs.cafile or _certs.capath
@@ -147,6 +148,10 @@ class ConnectionPool:
                 self.after_connect(sock)
                 sock.settimeout(self.network_timeout)
                 return sock
+            except ProxyError:
+                # the proxy failed the tunnel, its other addresses are not tried
+                sock.close()
+                raise
             except OSError as e:
                 sock.close()
                 if not first_error:
@@ -184,26 +189,36 @@ class ConnectionPool:
         """Establish a CONNECT tunnel through the proxy (used for SSL targets).
 
         Plain HTTP requests are forwarded directly using absolute request URIs
-        and do not require a tunnel.
+        and do not require a tunnel. RFC 9110 section 9.3.6: any 2xx status
+        opens the tunnel; otherwise a ProxyError is raised.
         """
         sock.sendall(self._proxy_connect_request().encode("utf-8"))
 
+        tunnel = f"{self._request_host}:{self._request_port}"
         response = b""
         while b"\r\n\r\n" not in response:
             block = sock.recv(4096)
             if not block:
-                raise RuntimeError(
-                    "Proxy closed the connection before answering the CONNECT request"
+                raise ProxyError(
+                    tunnel, "Proxy closed the connection before answering the CONNECT request"
                 )
             response += block
 
         status_line = response.split(b"\r\n", 1)[0]
         parts = status_line.split(None, 2)
-        if len(parts) < 2 or parts[1] != b"200":
-            hint = (
-                " (proxy authentication required?)" if len(parts) > 1 and parts[1] == b"407" else ""
-            )
-            raise RuntimeError(f"Proxy CONNECT failed: {status_line.decode('latin-1')}{hint}")
+        # a status code is three digits; bytes.isdigit() accepts ASCII only
+        is_status_code = len(parts) > 1 and len(parts[1]) == 3 and parts[1].isdigit()
+        status_code = int(parts[1]) if is_status_code else None
+        if status_code is not None and 200 <= status_code < 300:
+            return
+        hint = " (proxy authentication required?)" if status_code == 407 else ""
+        status_text = status_line.decode("latin-1")
+        raise ProxyError(
+            tunnel,
+            f"Proxy CONNECT failed: {status_text}{hint}",
+            status_code=status_code,
+            status_line=status_text,
+        )
 
     def _is_socket_alive(self, sock: gevent.socket.socket | None) -> bool:
         """Check if a socket is still connected and alive.

@@ -167,6 +167,12 @@ class SSLError(ConnectionError):
     """An SSL error occurred."""
 
 
+class ProxyError(ConnectionError, errors.ProxyError):
+    """A proxy error occurred: the proxy did not open the tunnel of a CONNECT
+    request. It is an errors.ProxyError too, with the url, status_code and
+    status_line of the error it translates."""
+
+
 class Timeout(RequestException):
     """The request timed out.
 
@@ -246,6 +252,7 @@ _TRANSLATED_ERRORS: tuple[type[Exception], ...] = (
 # The first match wins: a ConnectTimeoutError is a TimeoutError, which is an
 # OSError, and an SSLCertVerificationError is an SSLError and a ValueError.
 _TRANSLATIONS: tuple[tuple[type[Exception], type[RequestException]], ...] = (
+    (errors.ProxyError, ProxyError),
     (errors.ConnectTimeoutError, ConnectTimeout),
     (TimeoutError, ReadTimeout),
     (ssl.SSLError, SSLError),
@@ -265,6 +272,18 @@ def _is_redirect_limit(error: errors.RetriesExceeded) -> bool:
     """Return whether error is the redirect limit of UserAgent.urlopen rather
     than the end of the retries of a request."""
     return "Redirection limit" in str(error)
+
+
+def _copy_proxy_error_fields(error: BaseException, translated: BaseException) -> None:
+    """Give translated, the ProxyError of a surface, the url, message and
+    proxy answer of error, the ProxyError of the pool it translates; any other
+    pair of errors is left as it is."""
+    if isinstance(error, errors.ProxyError) and isinstance(translated, errors.ProxyError):
+        translated.url = error.url
+        translated.text = error.text
+        translated.kw_text = error.kw_text
+        translated.status_code = error.status_code
+        translated.status_line = error.status_line
 
 
 def _translate(error: Exception, response: "RequestsResponse | None" = None) -> RequestException:
@@ -303,6 +322,7 @@ def _translate(error: Exception, response: "RequestsResponse | None" = None) -> 
             # like requests: the connection broke while the body was read
             target = ChunkedEncodingError
         translated = target(f"{type(error).__name__}: {error}", request=request, response=response)
+        _copy_proxy_error_fields(error, translated)
     translated.__cause__ = error
     return translated
 

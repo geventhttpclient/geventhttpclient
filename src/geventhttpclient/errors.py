@@ -6,6 +6,7 @@ The surfaces that mirror another library keep the exceptions of that library
 in their own module: ``geventhttpclient.httpx`` and ``geventhttpclient.httplib``.
 """
 
+import builtins
 import warnings
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,7 @@ __all__ = [
     "HTTPProtocolViolationError",
     "InvalidURL",
     "MissingSchemeError",
+    "ProxyError",
     "RequestError",
     "RetriesExceeded",
     "StreamConsumedError",
@@ -118,6 +120,35 @@ class BadStatusCode(RequestError):
     code: int = 0
     response: "CompatResponse | None"
     request: "CompatRequest | None"
+
+
+# the builtin, as type checkers take ConnectionError in this module for the
+# deprecated alias of RequestError
+class ProxyError(RequestError, builtins.ConnectionError, RuntimeError):
+    """The proxy did not open the tunnel of a CONNECT request: it answered
+    with a status other than 2xx (RFC 9110 section 9.3.6), or it closed the
+    connection before answering.
+
+    url is the host and port the tunnel was for, status_code and status_line
+    are those of the answer of the proxy, None without one. The error is a
+    RuntimeError too, which a failed tunnel raised before.
+    """
+
+    status_code: int | None = None
+    status_line: str | None = None
+
+    def __init__(
+        self,
+        url: "str | URL | None",
+        *args: Any,
+        status_code: int | None = None,
+        status_line: str | None = None,
+    ) -> None:
+        super().__init__(url, *args)
+        # RequestError.__init__ does not reach OSError.__init__, which sets them
+        self.args = (url, *args)
+        self.status_code = status_code
+        self.status_line = status_line
 
 
 class EmptyResponse(RequestError):

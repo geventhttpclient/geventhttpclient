@@ -1,3 +1,4 @@
+import builtins
 import http.client
 import importlib
 import importlib.util
@@ -20,6 +21,7 @@ ERRORS = [
     ("UnsupportedSchemeError", "errors", (errors.InvalidURL,)),
     ("RequestError", "useragent", (Exception,)),
     ("RetriesExceeded", "useragent", (errors.RequestError,)),
+    ("ProxyError", "errors", (errors.RequestError, builtins.ConnectionError, RuntimeError)),
     ("BadStatusCode", "useragent", (errors.RequestError,)),
     ("EmptyResponse", "useragent", (errors.RequestError,)),
     ("UnrewoundBodyError", "useragent", (errors.RequestError,)),

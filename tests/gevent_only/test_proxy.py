@@ -17,8 +17,11 @@ TLS_SERVER_OPTIONS = {
 }
 
 
-def tls_proxy_handler(expect_auth=True, connect_lines=None):
-    """Answer the CONNECT request, then serve HTTP inside the TLS tunnel.
+def tls_proxy_handler(
+    expect_auth=True, connect_lines=None, answer=b"HTTP/1.1 200 Connection established"
+):
+    """Answer the CONNECT request with the status line answer, then serve
+    HTTP inside the TLS tunnel.
 
     The CONNECT request line has to name HTTP/1.1, unless a connect_lines list
     is given, which collects the lines for the test to compare.
@@ -39,7 +42,7 @@ def tls_proxy_handler(expect_auth=True, connect_lines=None):
             assert auth_lines == [b"proxy-authorization: " + EXPECTED_AUTH.lower()]
         else:
             assert auth_lines == []
-        sock.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        sock.sendall(answer + b"\r\n\r\n")
 
         tls_sock = gevent.ssl.wrap_socket(sock, **TLS_SERVER_OPTIONS)
         try:
@@ -73,8 +76,14 @@ def test_https_via_proxy_with_auth():
         assert response.read() == b"hello"
 
 
-def test_https_via_proxy_without_auth():
-    with server(tls_proxy_handler(expect_auth=False)):
+@pytest.mark.parametrize(
+    "answer",
+    [b"HTTP/1.1 200 Connection established", b"HTTP/1.1 204 No Content"],
+    ids=["200", "204"],
+)
+def test_https_via_proxy_without_auth(answer):
+    """RFC 9110 section 9.3.6: any 2xx answer opens the tunnel."""
+    with server(tls_proxy_handler(expect_auth=False, answer=answer)):
         client = proxy_client(
             port=443,
             ssl=True,

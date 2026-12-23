@@ -21,7 +21,12 @@ from urllib.parse import urljoin
 from geventhttpclient import errors
 from geventhttpclient.auth import BasicAuth, resolve_auth
 from geventhttpclient.header import HeadersDataType, copy_headers
-from geventhttpclient.requests import RequestsResponse, Session, _is_redirect_limit
+from geventhttpclient.requests import (
+    RequestsResponse,
+    Session,
+    _copy_proxy_error_fields,
+    _is_redirect_limit,
+)
 from geventhttpclient.url import URL, ParamsDataType
 from geventhttpclient.useragent import CompatRequest, FilesInput, Payload
 
@@ -36,6 +41,7 @@ __all__ = [
     "InvalidURL",
     "NetworkError",
     "PoolTimeout",
+    "ProxyError",
     "ReadError",
     "ReadTimeout",
     "RequestError",
@@ -125,6 +131,12 @@ class NetworkError(TransportError):
     """A network error that is neither clearly connect nor read/write."""
 
 
+class ProxyError(TransportError, errors.ProxyError):
+    """The proxy did not open the tunnel of a CONNECT request. It is an
+    errors.ProxyError too, with the url, status_code and status_line of the
+    error it translates."""
+
+
 class TimeoutException(TransportError):
     """The operation timed out."""
 
@@ -184,6 +196,7 @@ _ENGINE_ERRORS: tuple[type[Exception], ...] = (
 )
 
 _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
+    (errors.ProxyError, ProxyError),
     (errors.ConnectTimeoutError, ConnectTimeout),
     (TimeoutError, ReadTimeout),
     (errors.BadStatusCode, HTTPStatusError),
@@ -216,6 +229,7 @@ def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError
     for base, target in _TRANSLATIONS:
         if isinstance(error, base):
             translated = target(f"{type(error).__name__}: {error}", request=request)
+            _copy_proxy_error_fields(error, translated)
             translated.__cause__ = error
             return translated
     # OSError covers EPIPE, ECONNRESET and the like

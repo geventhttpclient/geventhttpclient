@@ -109,12 +109,12 @@ Errors are raised as the exceptions of `requests`, from `geventhttpclient.reques
 names and bases: `RequestException` (an `OSError`, with `.request` and `.response`),
 `ConnectionError`, `SSLError`, `Timeout`, `ConnectTimeout` (a `ConnectionError` and a `Timeout`),
 `ReadTimeout`, `TooManyRedirects`, `MissingSchema`, `InvalidSchema`, `InvalidURL`,
-`ChunkedEncodingError`, `ContentDecodingError`, `StreamConsumedError`, `UnrewindableBodyError` and
-`JSONDecodeError`; `raise_for_status()` raises `HTTPError`, which is a `BadStatusCode` too. The
-error of the engine is the `__cause__`. A class for which the package has an exception of its own,
-like `ContentDecodingError` or `InvalidURL`, derives from that one too. An invalid argument, like a
-header value with a line break, raises a `ValueError` or `TypeError` as it is, and there is no
-`ProxyError`: a failed proxy tunnel raises a `RuntimeError`.
+`ChunkedEncodingError`, `ContentDecodingError`, `StreamConsumedError`, `UnrewindableBodyError`,
+`ProxyError` and `JSONDecodeError`; `raise_for_status()` raises `HTTPError`, which is a
+`BadStatusCode` too. The error of the engine is the `__cause__`. A class for which the package has
+an exception of its own, like `ContentDecodingError`, `InvalidURL` or `ProxyError`, derives from
+that one too. An invalid argument, like a header value with a line break, raises a `ValueError` or
+`TypeError` as it is.
 
 ```python
 from geventhttpclient.requests import ConnectionError, Session, Timeout
@@ -320,7 +320,8 @@ client = HTTPClient(
 )
 ```
 
-The same keyword arguments are accepted by `UserAgent` and `HTTPClientPool`.
+The same keyword arguments are accepted by `UserAgent` and `HTTPClientPool`. Any 2xx answer to
+the `CONNECT` request opens the tunnel; any other answer raises `ProxyError`.
 
 ## Exceptions
 
@@ -339,6 +340,11 @@ root as well:
 - `RequestError`: raised by `UserAgent` and `Session`; carries the `url`
   - `RetriesExceeded`, `BadStatusCode`, `EmptyResponse`, `UnrewoundBodyError`,
     `UnsupportedRedirectSchemeError`
+  - `ProxyError` (a `ConnectionError` and, as before, a `RuntimeError`): the proxy answered the
+    `CONNECT` request with a status other than 2xx, or closed the connection before answering; its
+    `status_code` and `status_line` are those of the answer, `None` without one. The
+    requests-compatible `Session` raises its `ProxyError` and `geventhttpclient.httpx` raises
+    `httpx.ProxyError`, both subclasses
 - `ContentDecodingError` (a `ValueError`): the body of a response cannot be decoded from its gzip,
   deflate or br content coding; `geventhttpclient.httpx` raises `httpx.DecodingError` and
   `geventhttpclient.requests` its `ContentDecodingError`. A body with an unknown content coding is
