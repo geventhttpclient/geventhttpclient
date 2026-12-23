@@ -534,6 +534,8 @@ class Client(Session):
                 raise ValueError("timeout tuple must be (connect, read)")
         elif timeout is not None:
             kw.setdefault("network_timeout", timeout)
+        # httpx sends a request only once
+        kw.setdefault("max_retries", 0)
         super().__init__(**kw)
 
     def _resolve_url(self, url: str | URL) -> str:
@@ -562,6 +564,22 @@ class Client(Session):
         self,
         method: str,
         url: str | URL,
+        **kw: Any,
+    ) -> Response:
+        """Send a request and read the body of its response, like httpx;
+        :meth:`stream` leaves the body to the caller."""
+        response = self._send(method, url, **kw)
+        try:
+            response.read()
+        except BaseException:
+            response.close()
+            raise
+        return response
+
+    def _send(
+        self,
+        method: str,
+        url: str | URL,
         *,
         params: ParamsDataType | None = None,
         content: Payload = None,
@@ -574,6 +592,7 @@ class Client(Session):
         auth: Any = None,
         timeout: float | tuple[float, float] | None = None,
     ) -> Response:
+        """Send a request and return its response with the body unread."""
         if cookies is not None:
             raise NotImplementedError(
                 "per-request cookies are not supported; configure them on the client"
@@ -628,8 +647,9 @@ class Client(Session):
 
     @contextmanager
     def stream(self, method: str, url: str, **kw: Any) -> Iterator[Response]:
-        """Request with a streaming response, closed on context exit."""
-        response = self.request(method, url, **kw)
+        """Send a request and leave the body of its response unread; the
+        response is closed on context exit."""
+        response = self._send(method, url, **kw)
         try:
             yield response
         finally:
