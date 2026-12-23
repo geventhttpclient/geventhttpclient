@@ -272,31 +272,21 @@ class Response(RequestsResponse):
         return data
 
     def iter_bytes(self, chunk_size: int = 1) -> Iterator[bytes]:
-        """Iterate over the body in chunks of raw (still compressed) bytes.
+        """Iterate over the body in chunks of raw (still compressed) bytes,
+        or of the content once it was read.
 
         httpx iterates *uncompressed* bytes here; we stream the payload as
-        received, matching :meth:`requests.Response.iter_content`.
+        received.
         """
         return self._iter_content_bytes(chunk_size)
 
     def iter_raw(self, chunk_size: int = 1) -> Iterator[bytes]:
         """Iterate over the raw received bytes, exactly as they arrived."""
-        return self._iter_content_bytes(chunk_size)
+        return self._iter_received(max(int(chunk_size), 1))
 
     def iter_text(self, chunk_size: int = 1, encoding: str | None = None) -> Iterator[str]:
         """Iterate over the body decoded to str in ``chunk_size`` chunks."""
-        return (
-            self._iter_content_decoded(chunk_size)
-            if encoding is None
-            else (self._iter_text_with_encoding(chunk_size, encoding))
-        )
-
-    def _iter_text_with_encoding(self, chunk_size: int, encoding: str) -> Iterator[str]:
-        from codecs import getincrementaldecoder
-
-        decoder = getincrementaldecoder(encoding)(errors="replace")
-        for chunk in self._iter_content_bytes(chunk_size):
-            yield decoder.decode(chunk)
+        return self._iter_content_decoded(chunk_size, encoding)
 
     def raise_for_status(self) -> Response:  # type: ignore[override]  # httpx returns the response
         """Raise :class:`HTTPStatusError` for 4xx and 5xx replies.

@@ -3,8 +3,10 @@
 import base64
 import gzip
 import socket
+import zlib
 from datetime import timedelta
 
+import brotli
 import gevent
 import gevent.event
 import pytest
@@ -147,6 +149,66 @@ def test_iter_bytes_and_iter_text():
 
         fresh = client.request("GET", f"{BASE}/target")
         assert "".join(fresh.iter_text(2)) == "done"
+
+
+_TEXT = "line one\nline two \u00fc\n"
+
+
+def _compress_raw_deflate(data):
+    compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    return compressor.compress(data) + compressor.flush()
+
+
+# the Content-Encoding header and the encoder of each kind of body
+_CONTENT_ENCODINGS = {
+    "identity": ("identity", lambda data: data),
+    "gzip": ("gzip", gzip.compress),
+    "deflate": ("deflate", zlib.compress),
+    "raw-deflate": ("deflate", _compress_raw_deflate),
+    "br": ("br", brotli.compress),
+}
+
+
+def _encoded_text_app(environ, start_response):
+    header, encode = _CONTENT_ENCODINGS[environ["PATH_INFO"].strip("/")]
+    start_response(
+        "200 OK", [("Content-Type", "text/plain; charset=utf-8"), ("Content-Encoding", header)]
+    )
+    return [encode(_TEXT.encode())]
+
+
+# each iterator, with what it yields joined into the text of the body
+_DECODED_ITERATORS = {
+    "iter_content-decoded": lambda r: "".join(r.iter_content(3, decode_unicode=True)),
+    "iter_text": lambda r: "".join(r.iter_text(3)),
+    "iter_lines": lambda r: "".join(line.decode() + "\n" for line in r.iter_lines(3)),
+    "iter_lines-decoded": lambda r: "".join(
+        line + "\n" for line in r.iter_lines(3, decode_unicode=True)
+    ),
+}
+_BYTES_ITERATORS = {
+    "iter_content": lambda r: b"".join(r.iter_content(3)).decode(),
+    "iter_bytes": lambda r: b"".join(r.iter_bytes(3)).decode(),
+    "iteration": lambda r: b"".join(r).decode(),
+}
+_ALL_ITERATORS = {**_DECODED_ITERATORS, **_BYTES_ITERATORS}
+
+
+@pytest.mark.parametrize("encoding", list(_CONTENT_ENCODINGS))
+@pytest.mark.parametrize("iterate", list(_DECODED_ITERATORS.values()), ids=list(_DECODED_ITERATORS))
+def test_decoded_iterators_undo_the_content_encoding(iterate, encoding):
+    with wsgiserver(_encoded_text_app), Client() as client:
+        response = client.get(f"{BASE}/{encoding}")
+        assert iterate(response) == _TEXT
+
+
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+@pytest.mark.parametrize("iterate", list(_ALL_ITERATORS.values()), ids=list(_ALL_ITERATORS))
+def test_iterators_after_content_serve_the_content(iterate, encoding):
+    with wsgiserver(_encoded_text_app), Client() as client:
+        response = client.get(f"{BASE}/{encoding}")
+        assert response.content == _TEXT.encode()
+        assert iterate(response) == _TEXT
 
 
 _GZIPPED_LINES = gzip.compress(b"line1\r\nline2\r\n")

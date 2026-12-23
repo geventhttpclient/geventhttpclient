@@ -195,35 +195,29 @@ class RequestsResponse(useragent.CompatResponse):
     ) -> Iterator[bytes | str]:
         """Iterate over the body in chunks of ``chunk_size`` bytes.
 
-        With ``decode_unicode=True`` chunks are decoded with the charset of
-        the Content-Type header, falling back to utf-8. Matches the
-        ``requests.Response.iter_content`` contract.
+        Once the content was read, the chunks are slices of it. Otherwise byte
+        chunks are the body as received, still content-encoded, unlike in
+        requests. With ``decode_unicode=True`` the Content-Encoding is undone
+        and the chunks are decoded with the charset of the Content-Type
+        header, falling back to utf-8.
         """
         if decode_unicode:
             return self._iter_content_decoded(chunk_size)
         return self._iter_content_bytes(chunk_size)
 
     def _iter_content_bytes(self, chunk_size: int) -> Iterator[bytes]:
-        chunk_size = max(int(chunk_size), 1)
-        while True:
-            chunk = self.read(chunk_size)
-            if not chunk:
-                return
-            yield chunk
+        return self._iter_body(max(int(chunk_size), 1))
 
-    def _iter_content_decoded(self, chunk_size: int) -> Iterator[str]:
-        """Decoded variant of ``iter_content``.
+    def _iter_content_decoded(self, chunk_size: int, encoding: str | None = None) -> Iterator[str]:
+        """Decoded variant of ``iter_content``, with the charset ``encoding``
+        or else the one of the Content-Type header.
 
         An incremental decoder reassembles multibyte characters that straddle
         chunk boundaries, the way requests does; undecodable bytes are
         replaced.
         """
-        chunk_size = max(int(chunk_size), 1)
-        decoder = _getincrementaldecoder(self.encoding or "utf-8")(errors="replace")
-        while True:
-            chunk = self.read(chunk_size)
-            if not chunk:
-                return
+        decoder = _getincrementaldecoder(encoding or self.encoding or "utf-8")(errors="replace")
+        for chunk in self._iter_decoded(max(int(chunk_size), 1)):
             yield decoder.decode(chunk)
 
     def iter_lines(
@@ -245,7 +239,7 @@ class RequestsResponse(useragent.CompatResponse):
 
     def _iter_lines_bytes(self, chunk_size: int, delimiter: bytes | None) -> Iterator[bytes]:
         pending = b""
-        for chunk in self._iter_content_bytes(chunk_size):
+        for chunk in self._iter_decoded(max(int(chunk_size), 1)):
             combined = pending + chunk
             hold = delimiter is None and combined.endswith(b"\r")
             if hold:
