@@ -18,7 +18,13 @@ from urllib.parse import urlencode
 import brotli
 import gevent
 
-from geventhttpclient.client import IDEMPOTENT_METHODS, HTTPClient, HTTPClientPool
+from geventhttpclient.client import (
+    IDEMPOTENT_METHODS,
+    HTTPClient,
+    HTTPClientPool,
+    _get_body_position,
+    _rewind_body,
+)
 from geventhttpclient.header import (
     Headers,
     HeadersDataType,
@@ -127,6 +133,8 @@ class CompatRequest(urllib.request.Request):
     original_origin: tuple[str, str, int | None]
     headers: Headers  # type: ignore[assignment]
     payload: Payload
+    # where the payload was when it was sent, if it is a seekable file
+    _payload_position: int | None = None
     # the base class allows None until the opener picks a method, ours is final
     method: str
 
@@ -233,25 +241,12 @@ class CompatRequest(urllib.request.Request):
             self.headers.discard(item)
 
     def _rewind_payload(self) -> None:
-        """307/308 keep method and payload: a seekable body is rewound so the
+        """307/308 keep method and payload: the payload is rewound so the
         resent request carries the full body again. After the first send the
         stream sits at its end and the redirected request would ship an empty
         body under the original length, leaving the server waiting for bytes
         that never arrive."""
-        if self.payload is None:
-            return
-        seek = getattr(self.payload, "seek", None)
-        if seek is not None:
-            try:
-                seek(0)
-            except OSError as e:
-                # e.g. a BufferedReader on a pipe (subprocess.Popen.stdout):
-                # the seek attribute exists, seek(0) fails with ESPIPE - the
-                # body is not rewindable either
-                raise UnrewoundBodyError(
-                    self.url, "payload cannot be rewound and resent after a redirect"
-                ) from e
-        elif not isinstance(self.payload, (bytes, bytearray, memoryview, str, Mapping)):
+        if not _rewind_body(self.payload, self._payload_position):
             raise UnrewoundBodyError(
                 self.url, "payload cannot be rewound and resent after a redirect"
             )
@@ -696,7 +691,12 @@ class UserAgent:
         max_redirects = int(max_redirects) if max_redirects is not None else self.max_redirects
         history: list[CompatResponse] = []
 
+        last_error: BaseException | None = None
+        payload_started = False
         for retry in range(max_retries + 1):
+            if payload_started and not _rewind_body(req.payload, req._payload_position):
+                # what is left of the payload is not what was to be sent
+                return self._handle_retries_exceeded(url, last_error=last_error)
             if retry > 0 and self.retry_delay:
                 # Don't wait the first time and skip if no delay specified
                 gevent.sleep(self.retry_delay)
@@ -704,6 +704,8 @@ class UserAgent:
                 if self.cookiejar is not None:
                     self.cookiejar.add_cookie_header(req)
 
+                req._payload_position = _get_body_position(req.payload)
+                payload_started = True
                 try:
                     started = time.monotonic()
                     resp = self._urlopen(req)
@@ -714,11 +716,13 @@ class UserAgent:
                     e.request = req  # type: ignore[attr-defined]
                     last_error = self._handle_error(e, url=req.url)
                     # _handle_error returning means it wants this retried
+                    payload_started = getattr(e, "body_started", True)
                     if not self._may_retry(req):
                         raise self._handle_retries_exceeded(url, last_error=last_error)
                     break  # Continue with next retry
 
                 # We received a response
+                payload_started = resp._response._body_started
                 if debug_stream is not None:
                     debug_stream.write(
                         self._conversation_str(req.url, resp, payload=req.payload) + "\n\n"

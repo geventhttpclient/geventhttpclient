@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import sys
+from contextlib import contextmanager
 
 import gevent.pool
 import gevent.queue
@@ -16,6 +17,7 @@ from geventhttpclient.client import (
     METHOD_GET,
     HTTPClient,
     _may_retry_after_send_error,
+    _rewind_body,
 )
 from geventhttpclient.connectionpool import ConnectionPool
 from geventhttpclient.header import Headers
@@ -26,6 +28,7 @@ from tests.common import (
     check_upload,
     header_echo_server,
     parse_request_headers,
+    read_headers,
     server,
     wsgiserver,
 )
@@ -591,6 +594,119 @@ def test_multi_queries_greenlet_safe():
     assert count == 5
     # ensure at least 3 of requests got 200
     assert ok_count >= 3
+
+
+def _read_request(sock):
+    """Read a request with a Content-Length or chunked body."""
+
+    def receive():
+        block = sock.recv(4096)
+        assert block, "connection closed before the request was complete"
+        return block
+
+    head, body = read_headers(sock).split(b"\r\n\r\n", 1)
+    if b"transfer-encoding: chunked" in head.lower():
+        while not body.endswith(b"0\r\n\r\n"):
+            body += receive()
+    else:
+        length = int(head.lower().split(b"content-length: ")[1].split(b"\r\n")[0])
+        while len(body) < length:
+            body += receive()
+    return body
+
+
+@contextmanager
+def _server_dropping_the_first_request():
+    """Close the first connection after the request was read, answer the second."""
+    bodies = []
+
+    def handler(sock, addr):
+        bodies.append(_read_request(sock))
+        if len(bodies) > 1:
+            sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        sock.close()
+
+    with server(handler):
+        yield bodies
+
+
+@pytest.mark.parametrize("headers", [{}, {"Transfer-Encoding": "chunked"}])
+def test_retry_sends_the_whole_file_again(tmp_path, headers):
+    path = tmp_path / "body"
+    path.write_bytes(b"0123456789")
+    with _server_dropping_the_first_request() as bodies, open(path, "rb") as body:
+        client = HTTPClient(*LISTENER, network_timeout=1)
+        assert client.put("/", body=body, headers=headers).status_code == 200
+    assert b"0123456789" in bodies[0]
+    assert bodies[1] == bodies[0]
+
+
+def test_body_which_can_not_be_sent_again_is_not_retried():
+    with _server_dropping_the_first_request() as bodies, pytest.raises(HTTPConnectionClosed):
+        HTTPClient(*LISTENER).put("/", body=iter([b"0123456789"]))
+    assert len(bodies) == 1
+
+
+def test_file_is_sent_from_its_current_position(tmp_path):
+    path = tmp_path / "body"
+    path.write_bytes(b"0123456789")
+    with open(path, "rb") as body:
+        body.seek(4)
+        with wsgiserver(check_upload(b"456789", length=6)):
+            client = HTTPClient(*LISTENER, network_timeout=1)
+            assert client.post("/", body=body).status_code == 200
+
+
+class _Unseekable(io.RawIOBase):
+    def readable(self):
+        return True
+
+    def seek(self, offset, whence=0):
+        raise OSError(29, "Illegal seek")
+
+
+class _ReadOnly:
+    def read(self, n=-1):
+        return b""
+
+
+class _Chunks:
+    def __iter__(self):
+        yield b"abc"
+
+
+def _generator():
+    yield b"abc"
+
+
+_REWIND_CASES = [
+    (None, True),
+    (b"abc", True),
+    ("abc", True),
+    (memoryview(b"abc"), True),
+    ({"a": "1"}, True),
+    (_Chunks(), True),
+    (io.BytesIO(b"abc"), True),
+    (iter([b"abc"]), False),
+    (_generator(), False),
+    (_Unseekable(), False),
+    (_ReadOnly(), False),
+]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"), _REWIND_CASES, ids=[type(body).__name__ for body, _ in _REWIND_CASES]
+)
+def test_rewind_body(body, expected):
+    assert _rewind_body(body, None) is expected
+
+
+def test_rewind_body_returns_to_the_start_position():
+    body = io.BytesIO(b"0123456789")
+    body.seek(4)
+    body.read()
+    assert _rewind_body(body, 4)
+    assert body.read() == b"456789"
 
 
 class TestIsSocketAlive:

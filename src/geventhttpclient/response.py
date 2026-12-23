@@ -32,6 +32,9 @@ class HTTPResponse(HTTPResponseParser):
     #: "REQUEST:" debug output that UserAgent prints on errors
     _sent_request: str | None = None
 
+    #: False if the response came before any of the request body was sent
+    _body_started: bool = True
+
     def __init__(self, method: str = "GET", headers_type: type[Headers] = Headers) -> None:
         super().__init__()
         self.method = method.upper()

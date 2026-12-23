@@ -101,10 +101,10 @@ def parse_request_headers(head: str) -> dict[str, str]:
     return headers
 
 
-def check_upload(body, headers=None, length=None):
+def check_upload(body, headers=None, length=None, method="POST"):
     def wsgi_handler(env, start_response):
         assert body == env["wsgi.input"].read()
-        assert env["REQUEST_METHOD"] == "POST"
+        assert env["REQUEST_METHOD"] == method
         if length is not None:
             assert int(env.get("CONTENT_LENGTH")) == length
             assert len(body) == length
@@ -128,3 +128,28 @@ def assert_pool_slot_is_free(client):
     """
     pool = client._connection_pool
     assert pool._semaphore.counter == pool.size
+
+
+def read_headers(sock):
+    """Read from the socket until the end of the request headers. Returns all
+    data received so far, which may include the start of the body."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        block = sock.recv(4096)
+        assert block, "connection closed before request headers were complete"
+        data += block
+    return data
+
+
+def recording_app(bodies, *responses):
+    """WSGI app which records the request bodies and answers with the given
+    ``(status, body)`` responses in turn, the last one for all further
+    requests."""
+
+    def app(env, start_response):
+        bodies.append(env["wsgi.input"].read())
+        status, body = responses[min(len(bodies), len(responses)) - 1]
+        start_response(status, [])
+        return [body]
+
+    return app
