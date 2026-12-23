@@ -24,9 +24,12 @@ DEFAULT_CONNECTION_TIMEOUT = 5.0
 DEFAULT_NETWORK_TIMEOUT = 5.0
 
 # select() fails for file descriptors >= FD_SETSIZE, usually 1024, poll() does
-# not. Windows only has select(), but without that limit. The original is fine
-# also after monkey patching, as it is never asked to wait.
-_poll = get_original("select", "poll") if hasattr(select, "poll") else None
+# not. The original is fine also after monkey patching, as it is never asked
+# to wait.
+try:
+    _poll = get_original("select", "poll")
+except AttributeError:  # Windows has no poll(), but its select() has no such limit
+    _poll = None
 
 
 class ConnectionPool:
