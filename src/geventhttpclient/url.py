@@ -40,7 +40,10 @@ class URL:
         self, url: str | urlparse.ParseResult = "", params: ParamsDataType | None = None
     ) -> None:
         if isinstance(url, str):
-            parsed = urlparse.urlparse(url)
+            try:
+                parsed = urlparse.urlparse(url)
+            except ValueError as error:
+                raise InvalidURL(f"Invalid URL {url!r}: {error}") from error
         else:
             parsed = url
         scheme, netloc, path, parsed_params, query, fragment = parsed
@@ -120,7 +123,10 @@ class URL:
 
     @property
     def port(self) -> int | None:
-        port = self._parsed.port
+        try:
+            port = self._parsed.port
+        except ValueError as error:
+            raise InvalidURL(f"Invalid URL {str(self)!r}: {error}") from error
         if port is None:
             return DEFAULT_PORTS.get(self._parsed.scheme)
         return port

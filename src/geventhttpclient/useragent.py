@@ -233,9 +233,9 @@ class CompatRequest(urllib.request.Request):
         new_url = self.url_split.redirect(location)
         # RFC 9110 section 15.4 has the user agent resolve Location within
         # the HTTP context it is already in; a redirect to ftp:, data: or a
-        # custom scheme is outside of it. HTTPClient.from_url would silently
-        # degrade anything but https to plain http, so refuse instead of
-        # downgrading.
+        # custom scheme is outside of it. HTTPClient.from_url refuses such a
+        # URL as well; this check comes first and keeps the error of a
+        # redirect, a RequestError with the URL that redirected.
         if new_url.scheme not in ("http", "https"):
             raise UnsupportedRedirectSchemeError(
                 self.url, f"refusing to follow redirect to {new_url.scheme!r} URL"
