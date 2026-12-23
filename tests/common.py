@@ -1,3 +1,4 @@
+import socket
 import sys
 from contextlib import contextmanager
 
@@ -96,8 +97,12 @@ def keep_alive_server(body=b"ok", response_headers=b"", close_after_response=Fal
 
     Yields a list with the peer address of every accepted connection. A
     connection is closed after a response when the request or the response
-    carries "Connection: close", or always with ``close_after_response``,
-    which stands for a server that closes an idle connection.
+    carries "Connection: close". With ``close_after_response``, which stands
+    for a server that closes an idle connection, the server only shuts down
+    its sending side and reads on: the next request then meets the end of the
+    connection on every platform. After a full close the request is answered
+    with a reset, which Windows reports as ConnectionAbortedError, and which
+    httplib2 on http.client does not retry either.
     """
     accepted = []
 
@@ -115,8 +120,13 @@ def keep_alive_server(body=b"ok", response_headers=b"", close_after_response=Fal
                 b"HTTP/1.1 200 OK\r\n%sContent-Length: %d\r\n\r\n%s"
                 % (response_headers, len(body), body)
             )
-            closes = b"connection: close" in (head + b"\r\n" + response_headers).lower()
-            if closes or close_after_response:
+            if close_after_response:
+                sock.shutdown(socket.SHUT_WR)
+                while sock.recv(4096):
+                    pass
+                sock.close()
+                return
+            if b"connection: close" in (head + b"\r\n" + response_headers).lower():
                 sock.close()
                 return
 
