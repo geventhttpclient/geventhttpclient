@@ -5,7 +5,7 @@ import gevent.socket
 import pytest
 
 from geventhttpclient.client import CRLF, HTTPClient
-from tests.common import LISTENER, server
+from tests.common import LISTENER, assert_pool_slot_is_free, server
 
 
 def wrong_response_status_line(sock, addr):
@@ -152,3 +152,46 @@ def test_timeout_during_chunked_readline():
                 data = response.readline()
                 chunks.append(data)
         assert len(chunks) == 3
+
+
+def _read_only(sock, addr):
+    while sock.recv(4096):
+        pass
+
+
+def _stalling_body():
+    yield b"first"
+    gevent.sleep(10)
+
+
+def _post_with_failing_body(client):
+    def body():
+        yield b"first"
+        raise KeyError("broken body")
+
+    with pytest.raises(KeyError):
+        client.post("/", body=body())
+
+
+def _post_until_gevent_timeout(client):
+    with pytest.raises(gevent.Timeout), gevent.Timeout(0.1):
+        client.post("/", body=_stalling_body())
+
+
+def _post_in_killed_greenlet(client):
+    greenlet = gevent.spawn(client.post, "/", body=_stalling_body())
+    gevent.sleep(0.1)
+    greenlet.kill()
+    assert isinstance(greenlet.value, gevent.GreenletExit)
+
+
+@pytest.mark.parametrize(
+    "interrupted_post",
+    [_post_with_failing_body, _post_until_gevent_timeout, _post_in_killed_greenlet],
+    ids=["failing-body", "gevent-timeout", "killed-greenlet"],
+)
+def test_interrupted_sending_releases_the_pool_slot(interrupted_post):
+    with server(_read_only):
+        client = HTTPClient(*LISTENER)
+        interrupted_post(client)
+        assert_pool_slot_is_free(client)
