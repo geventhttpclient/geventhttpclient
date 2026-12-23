@@ -1106,6 +1106,8 @@ def test_body_errors_are_translated(raw, after, access, expected, bases, cause):
 
 
 def _docs_app(environ, start_response):
+    if environ["PATH_INFO"] == "/slow":
+        _gevent.sleep(1)
     if environ["PATH_INFO"] == "/missing":
         start_response("404 Not Found", [("Content-Length", "0")])
         return [b""]
@@ -1137,8 +1139,18 @@ def _get_like_the_requests_docs(url, **kwargs):
         (lambda: f"{_BASE}/", {}, "ok"),
         (lambda: f"{_BASE}/missing", {}, "HTTPError 404"),
         (_dead_port_url, {}, "ConnectionError"),
+        (lambda: f"{_BASE}/slow", {"timeout": 0.1}, "Timeout"),
+        (lambda: f"{_BASE}/slow", {"timeout": (5, 0.1)}, "Timeout"),
+        (lambda: f"{_BASE}/slow", {"timeout": (0.1, 5)}, "ok"),
     ],
-    ids=["ok", "http-error", "connection-error"],
+    ids=[
+        "ok",
+        "http-error",
+        "connection-error",
+        "timeout",
+        "read-timeout",
+        "answer-within-read-timeout",
+    ],
 )
 def test_requests_docs_code_runs_on_geventhttpclient(make_url, kwargs, expected):
     with _wsgiserver(_docs_app), _gevent.Timeout(5):

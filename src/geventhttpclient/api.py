@@ -36,7 +36,7 @@ def request(method: str, url: str | URL, **kw: Any) -> RequestsResponse:
     :param auth: (optional) Auth tuple to enable Basic/Digest/Custom HTTP Auth.
     :param timeout: (optional) How many seconds to wait for the server to send data
         before giving up, as a float, or a :ref:`(connect timeout, read
-        timeout) <timeouts>` tuple.
+        timeout) <timeouts>` tuple. The read timeout applies to sending too.
     :type timeout: float or tuple
     :param allow_redirects: (optional) Boolean. Enable/disable GET/OPTIONS/POST/PUT/PATCH/DELETE/HEAD redirection. Defaults to ``True``.
     :type allow_redirects: bool
@@ -60,8 +60,36 @@ def request(method: str, url: str | URL, **kw: Any) -> RequestsResponse:
     # By using the 'with' statement we are sure the session is closed, thus we
     # avoid leaving sockets open which can trigger a ResourceWarning in some
     # cases, and look like a memory leak in others.
-    with geventhttpclient.requests.Session() as session:
+    session_timeouts = _get_session_timeouts(kw.pop("timeout", None))
+    with geventhttpclient.requests.Session(**session_timeouts) as session:
         return session.request(method=method, url=url, **kw)
+
+
+def _get_session_timeouts(
+    timeout: float | tuple[float | None, float | None] | None,
+) -> dict[str, float]:
+    """Return the connection_timeout and network_timeout of a Session for the
+    timeout of requests: one value for both, or a (connect, read) tuple.
+
+    Unlike requests, which then waits without limit, None keeps the timeout
+    of the Session.
+    """
+    if isinstance(timeout, tuple):
+        try:
+            connect, read = timeout
+        except ValueError:
+            raise ValueError(
+                f"Invalid timeout {timeout}. Pass a (connect, read) timeout tuple, "
+                "or a single float to set both timeouts to the same value."
+            ) from None
+    else:
+        connect = read = timeout
+    session_timeouts = {}
+    if connect is not None:
+        session_timeouts["connection_timeout"] = connect
+    if read is not None:
+        session_timeouts["network_timeout"] = read
+    return session_timeouts
 
 
 def get(url: str | URL, params: ParamsDataType | None = None, **kw: Any) -> RequestsResponse:
