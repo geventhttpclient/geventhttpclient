@@ -334,6 +334,7 @@ NON_GEVENT=1 uv run pytest   # without patching (see issue #241)
 
 The benchmark harness needs the extra on top: `uv sync --extra benchmarks`.
 
+How to contribute, and the conventions code and tests hold to: [CONTRIBUTING.md](CONTRIBUTING.md).
 See also [CHANGELOG.md](CHANGELOG.md), [RELEASING.md](RELEASING.md) and [SECURITY.md](SECURITY.md).
 
 ## License
