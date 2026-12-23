@@ -6,6 +6,7 @@ binding of httplib2 onto our gevent connection classes happens at the
 import of geventhttpclient.httplib2.
 """
 
+import http.client
 import time
 
 import gevent
@@ -42,13 +43,37 @@ def assert_same_result(expected_path, response, content):
     assert content == b"body of " + expected_path.encode()
 
 
-def test_request_matches_a_plain_httplib2_client():
-    with wsgiserver(echo_handler):
+class StockHTTPConnection(http.client.HTTPConnection):
+    """The connection of httplib2 on http.client, which the wrapper replaces."""
+
+    def __init__(self, host, timeout=None, proxy_info=None):
+        super().__init__(host, timeout=timeout)
+
+
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [
+        ("200 OK", [("Content-Type", "text/plain")]),
+        ("404 Not Found", [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")]),
+    ],
+    ids=["ok", "not-found-with-cookies"],
+)
+def test_request_matches_a_plain_httplib2_client(status, headers):
+    def handler(env, start_response):
+        start_response(status, headers)
+        return [b"body of " + env["PATH_INFO"].encode()]
+
+    with wsgiserver(handler):
         plain = httplib2_module.Http()
-        reference = plain.request(LISTENER_URL + "some/path")
+        reference = plain.request(LISTENER_URL + "some/path", connection_type=StockHTTPConnection)
         pooled = httplib2.Http(concurrency=3).request(LISTENER_URL + "some/path")
+    results = []
     for response, content in (reference, pooled):
-        assert_same_result("/some/path", response, content)
+        assert isinstance(response, httplib2_module.Response)
+        # the clock may tick between the two requests
+        response.pop("date", None)
+        results.append((dict(response), response.reason, response.version, content))
+    assert results[0] == results[1]
 
 
 def test_post_sends_body_and_headers():
