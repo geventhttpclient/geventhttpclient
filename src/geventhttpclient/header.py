@@ -421,3 +421,17 @@ def filter_invalid_fields(headers: HeadersDataType) -> Headers:
             continue
         filtered.add(field, value)
     return filtered
+
+
+def copy_headers(headers: HeadersDataType | None) -> Headers:
+    """A case-insensitive copy of request headers, to add fields to without
+    touching the caller's headers.
+
+    Of two fields which differ only in case, the later one wins, as in
+    :meth:`Headers.update`.
+    """
+    if isinstance(headers, Headers):
+        return headers.copy()
+    copied = Headers()
+    copied.update(headers or {})
+    return copied
