@@ -267,19 +267,15 @@ def _iter_slices(data: bytes, size: int) -> Iterator[bytes]:
         yield data[start : start + size]
 
 
-class _ContentDecoder:
-    """Undoes the Content-Encoding of a body chunk by chunk, RFC 9110 section
-    8.4.1: gzip, deflate, br or identity.
+class _CodingDecoder:
+    """Undoes one content coding of a body chunk by chunk, RFC 9110 section
+    8.4.1: gzip, deflate or br.
 
     A body without any bytes decodes to nothing, whatever its encoding: HEAD
     and 304 responses describe the encoding of a body which is not sent.
     """
 
     def __init__(self, content_encoding: str) -> None:
-        if content_encoding == "compress":
-            raise ValueError(f"Compression type not supported: {content_encoding}")
-        if content_encoding not in ("identity", "gzip", "deflate", "br"):
-            raise ValueError(f"Unknown content encoding: {content_encoding}")
         self._is_started = False
         # the bytes of a deflate body as long as it is undecided whether they
         # are raw deflate data or the zlib format
@@ -304,8 +300,7 @@ class _ContentDecoder:
         self._is_started = True
         if self._brotli is not None:
             return cast(bytes, self._brotli.process(data))
-        if self._zlib is None:
-            return data
+        assert self._zlib is not None
         if self._undecided_deflate is None:
             return self._zlib.decompress(data)
         self._undecided_deflate += data
@@ -329,11 +324,39 @@ class _ContentDecoder:
             if not self._brotli.is_finished():
                 raise brotli.error("incomplete or truncated stream")
             return b""
-        if self._zlib is None:
-            return b""
+        assert self._zlib is not None
         rest = self._zlib.flush()
         if not self._zlib.eof:
             raise zlib.error("incomplete or truncated stream")
+        return rest
+
+
+class _ContentDecoder:
+    """Undoes the content codings of a body chunk by chunk, in the reverse
+    order of their application, RFC 9110 section 8.4: gzip, deflate and br.
+    """
+
+    def __init__(self, content_codings: list[str]) -> None:
+        for coding in content_codings:
+            if coding == "compress":
+                raise ValueError(f"Compression type not supported: {coding}")
+            if coding not in ("gzip", "deflate", "br"):
+                raise ValueError(f"Unknown content encoding: {coding}")
+        self._decoders = [_CodingDecoder(coding) for coding in reversed(content_codings)]
+
+    def decode(self, data: bytes) -> bytes:
+        """Return the decoded bytes of the next chunk of the body."""
+        for decoder in self._decoders:
+            data = decoder.decode(data)
+        return data
+
+    def finish(self) -> bytes:
+        """Return the rest of the decoded body; raise if the body ended
+        before its encoded data did."""
+        rest = b""
+        for decoder in self._decoders:
+            # the rest of the outer coding is data of the inner one
+            rest = decoder.decode(rest) + decoder.finish()
         return rest
 
 
@@ -467,7 +490,7 @@ class CompatResponse:
         try:
             content = self._cached_content
         except AttributeError:
-            decoder = _ContentDecoder(self._get_content_encoding())
+            decoder = _ContentDecoder(self._get_content_codings())
             for chunk in self._iter_received(chunk_size):
                 if decoded := decoder.decode(chunk):
                     yield decoded
@@ -491,19 +514,19 @@ class CompatResponse:
             self._cached_raw_content = self.read()
             return self._cached_raw_content
 
-    def _decode_raw_content(self, content_encoding: str) -> bytes:
-        """Return the rest of the body with the content_encoding undone."""
-        decoder = _ContentDecoder(content_encoding)
+    def _decode_raw_content(self, content_codings: list[str]) -> bytes:
+        """Return the rest of the body with the content_codings undone."""
+        decoder = _ContentDecoder(content_codings)
         raw_content = self._read_raw_content()
         return decoder.decode(raw_content) + decoder.finish()
 
     def unzipped(self, gzip: bool = True, br: bool = False) -> bytes:
         if gzip:
-            return self._decode_raw_content("gzip")
+            return self._decode_raw_content(["gzip"])
         elif br:
-            return self._decode_raw_content("br")
+            return self._decode_raw_content(["br"])
         else:
-            return self._decode_raw_content("deflate")
+            return self._decode_raw_content(["deflate"])
 
     @property
     def content(self) -> bytes:
@@ -519,15 +542,19 @@ class CompatResponse:
             self._cached_content = self._content()
             return self._cached_content
 
-    def _get_content_encoding(self) -> str:
-        """Return the Content-Encoding of the body, identity without one."""
-        try:
-            return self.headers.getlist("content-encoding")[0].lower()
-        except IndexError:
-            return "identity"
+    def _get_content_codings(self) -> list[str]:
+        """Return the content codings of the body in the order they were
+        applied, from all Content-Encoding header lines, without identity,
+        RFC 9110 section 8.4."""
+        return [
+            coding
+            for value in self.headers.getlist("content-encoding")
+            for coding in (item.strip().lower() for item in value.split(","))
+            if coding not in ("", "identity")
+        ]
 
     def _content(self) -> bytes:
-        ret = self._decode_raw_content(self._get_content_encoding())
+        ret = self._decode_raw_content(self._get_content_codings())
         self.release()
         # the decoded content supersedes the raw body
         del self._cached_raw_content

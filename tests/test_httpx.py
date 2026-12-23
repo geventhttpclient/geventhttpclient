@@ -160,20 +160,29 @@ def _compress_raw_deflate(data):
     return compressor.compress(data) + compressor.flush()
 
 
-# the Content-Encoding header and the encoder of each kind of body
+def _compress_gzip_then_br(data):
+    return brotli.compress(gzip.compress(data))
+
+
+# the Content-Encoding header lines and the encoder of each kind of body
 _CONTENT_ENCODINGS = {
-    "identity": ("identity", lambda data: data),
-    "gzip": ("gzip", gzip.compress),
-    "deflate": ("deflate", zlib.compress),
-    "raw-deflate": ("deflate", _compress_raw_deflate),
-    "br": ("br", brotli.compress),
+    "identity": (["identity"], lambda data: data),
+    "gzip": (["gzip"], gzip.compress),
+    "deflate": (["deflate"], zlib.compress),
+    "raw-deflate": (["deflate"], _compress_raw_deflate),
+    "br": (["br"], brotli.compress),
+    "gzip-br-in-one-line": (["gzip, br"], _compress_gzip_then_br),
+    "gzip-br-in-two-lines": (["gzip", "br"], _compress_gzip_then_br),
+    "identity-gzip": (["identity, gzip"], gzip.compress),
 }
 
 
 def _encoded_text_app(environ, start_response):
-    header, encode = _CONTENT_ENCODINGS[environ["PATH_INFO"].strip("/")]
+    header_lines, encode = _CONTENT_ENCODINGS[environ["PATH_INFO"].strip("/")]
     start_response(
-        "200 OK", [("Content-Type", "text/plain; charset=utf-8"), ("Content-Encoding", header)]
+        "200 OK",
+        [("Content-Type", "text/plain; charset=utf-8")]
+        + [("Content-Encoding", line) for line in header_lines],
     )
     return [encode(_TEXT.encode())]
 
