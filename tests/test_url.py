@@ -1,3 +1,5 @@
+import urllib.parse as urlparse
+
 import pytest
 
 from geventhttpclient.url import URL
@@ -382,6 +384,7 @@ def test_bytes_params(url, expected):
     [
         (URL("http://gevent.org/path?a=1"), True),
         ("http://gevent.org/path?a=1", True),
+        (urlparse.urlparse("http://gevent.org/path?a=1"), True),
         ("http://gevent.org/other", False),
         (None, False),
         (123, False),
@@ -389,6 +392,7 @@ def test_bytes_params(url, expected):
         ({"url": "http://gevent.org/path?a=1"}, False),
         (object(), False),
     ],
+    ids=["url", "str", "parse-result", "other-str", "none", "int", "list", "dict", "object"],
 )
 def test_eq(other, expected):
     url = URL("http://gevent.org/path?a=1")
