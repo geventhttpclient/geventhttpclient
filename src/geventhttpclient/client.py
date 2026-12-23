@@ -454,18 +454,16 @@ class HTTPClient:
         if chunked and HEADER_CONTENT_LENGTH in header_fields:
             # Content-Length must not be sent alongside Transfer-Encoding: chunked
             del header_fields[HEADER_CONTENT_LENGTH]
-        if not chunked and HEADER_CONTENT_LENGTH in header_fields:
-            _check_content_length(header_fields, _get_body_length(body) if body else 0)
-        method_carries_body = method.upper() in _BODY_CARRYING_METHODS
-        if body and not chunked and HEADER_CONTENT_LENGTH not in header_fields:
-            body_length = _get_body_length(body)
-            if body_length:
+        if not chunked:
+            body_length = _get_body_length(body) if body else 0
+            if HEADER_CONTENT_LENGTH in header_fields:
+                _check_content_length(header_fields, body_length)
+            elif body_length or (body_length == 0 and method.upper() in _BODY_CARRYING_METHODS):
+                # RFC 9112 section 6.3: methods that define a meaning for
+                # enclosed content SHOULD carry Content-Length. An empty or
+                # absent body, also an empty file, is a zero, like curl and
+                # http.client send it.
                 header_fields[HEADER_CONTENT_LENGTH] = str(body_length)
-        elif not chunked and method_carries_body and HEADER_CONTENT_LENGTH not in header_fields:
-            # RFC 9112 section 6.3: methods that define a meaning for
-            # enclosed content SHOULD carry Content-Length. An empty or
-            # absent body is a zero, like curl and http.client send it.
-            header_fields[HEADER_CONTENT_LENGTH] = "0"
         request_url = request_uri
         if self.use_proxy and not self.ssl:
             # A plain HTTP proxy is the recipient of the request and requires
