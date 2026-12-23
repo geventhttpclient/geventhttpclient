@@ -152,7 +152,8 @@ and bases: `HTTPError`, `RequestError`, `TransportError`, `NetworkError` (`Conne
 `WriteTimeout`, `PoolTimeout`), `TooManyRedirects`, `DecodingError`, `HTTPStatusError`, `InvalidURL`
 (no `HTTPError`, like in `httpx`), `StreamError` and `StreamConsumed`. The error of the engine is
 the `__cause__`. Like in `httpx`, a URL without a scheme or with one other than `http` and `https`,
-also in a redirect, raises `UnsupportedProtocol`, and a URL that cannot be parsed `InvalidURL`.
+also in a redirect, raises `UnsupportedProtocol`, and a URL that cannot be parsed `InvalidURL`. A
+failed TLS handshake raises `ConnectError`, a malformed or cut off response `RemoteProtocolError`.
 
 ### http.client / httplib
 

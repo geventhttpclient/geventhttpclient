@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json as jsonlib
 import socket
+import ssl
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, cast
@@ -233,6 +234,10 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
     (errors.MissingSchemeError, UnsupportedProtocol),
     (errors.UnsupportedSchemeError, UnsupportedProtocol),
     (errors.UnsupportedRedirectSchemeError, UnsupportedProtocol),
+    # a malformed response, or a connection closed before its end
+    (errors.HTTPParseError, RemoteProtocolError),
+    # the TLS handshake failed, a certificate that does not verify included
+    (ssl.SSLError, ConnectError),
     # the builtin ConnectionError, an OSError such as a refused connection
     (ConnectionError, ConnectError),
     # a failed name resolution, HostResolutionError included

@@ -551,8 +551,23 @@ def _get(client):
             httpx.UnsupportedProtocol,
             errors.UnsupportedRedirectSchemeError,
         ),
+        (
+            b"HTTP/1.1 abc\r\n\r\n",
+            "close",
+            _get,
+            httpx.RemoteProtocolError,
+            errors.HTTPParseError,
+        ),
+        (b"", "close", _get, httpx.RemoteProtocolError, errors.HTTPConnectionClosed),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+            "close",
+            _get,
+            httpx.RemoteProtocolError,
+            errors.HTTPParseError,
+        ),
     ],
-    ids=["redirect-to-ftp"],
+    ids=["redirect-to-ftp", "bad-status-line", "closed-before-answer", "bad-chunk-size"],
 )
 def test_answer_errors_are_translated(raw, after, access, expected, cause):
     """The error of the engine is the __cause__."""
