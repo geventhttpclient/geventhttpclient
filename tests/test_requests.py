@@ -7,7 +7,6 @@ from geventhttpclient.header import Headers
 from geventhttpclient.requests import RequestsResponse, Session
 from geventhttpclient.response import HTTPResponse
 from tests.common import HTTPBIN_HOST
-from tests.common import LISTENER_URL as _LISTENER_URL
 from tests.common import header_echo_server as _header_echo_server
 from tests.common import parse_request_headers as _parse_request_headers
 
@@ -478,10 +477,17 @@ from tests.common import wsgiserver as _wsgiserver_httpx
 _BASE_HTTPX = f"http://127.0.0.1:{_LISTENER[1]}"
 
 
+_REDIRECT_STATUS = {
+    "/redirect": "301 Moved Permanently",
+    "/see-other": "303 See Other",
+    "/temporary-redirect": "307 Temporary Redirect",
+}
+
+
 def _shared_app(environ, start_response):
     path = environ["PATH_INFO"]
-    if path == "/redirect":
-        start_response("301 Moved Permanently", [("Location", "/target")])
+    if path in _REDIRECT_STATUS:
+        start_response(_REDIRECT_STATUS[path], [("Location", "/target")])
         return [b"moved"]
     if path == "/target":
         start_response(
@@ -514,21 +520,19 @@ def test_history_captures_the_redirect_chain():
     assert response.history[0].status_code == 301
 
 
-def test_history_responses_keep_their_own_request():
-    def app(environ, start_response):
-        if environ["PATH_INFO"] == "/form":
-            start_response("303 See Other", [("Location", "/result")])
-        else:
-            start_response("200 OK", [])
-        return []
-
-    with _wsgiserver(app):
-        response = _Session().post(_LISTENER_URL + "form", data=b"a=1")
+@pytest.mark.parametrize(
+    ("path", "final_method", "final_body"),
+    [("/see-other", "GET", None), ("/temporary-redirect", "POST", b"a=1")],
+)
+def test_history_responses_keep_their_own_request(path, final_method, final_body):
+    with _wsgiserver_httpx(_shared_app), _Session() as session:
+        response = session.post(f"{_BASE_HTTPX}{path}", data=b"a=1")
     (first,) = response.history
-    assert (first.url, first.request.method) == (_LISTENER_URL + "form", "POST")
+    assert (first.url, first.request.method) == (f"{_BASE_HTTPX}{path}", "POST")
     assert first.request.body == b"a=1"
     assert "content-type" in first.request.headers
-    assert (response.url, response.request.method) == (_LISTENER_URL + "result", "GET")
+    assert (response.url, response.request.method) == (f"{_BASE_HTTPX}/target", final_method)
+    assert response.request.body == final_body
 
 
 def test_elapsed_is_a_timedelta():
