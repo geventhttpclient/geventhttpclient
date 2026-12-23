@@ -391,10 +391,10 @@ def _growing_file_body(tmp_path):
     return _GrowingFile(path)
 
 
-def _two_transfer_encoding_lines():
+def _transfer_encoding_lines(*values):
     headers = Headers()
-    headers.add("Transfer-Encoding", "gzip")
-    headers.add("Transfer-Encoding", "chunked")
+    for value in values:
+        headers.add("Transfer-Encoding", value)
     return headers
 
 
@@ -512,7 +512,7 @@ _FRAMING_ROWS = [
     _framing_row(
         "transfer-encoding-two-lines",
         lambda _: b"hello",
-        headers=_two_transfer_encoding_lines(),
+        headers=_transfer_encoding_lines("gzip", "chunked"),
         sent=b"hello",
         transfer_encoding=["gzip", "chunked"],
     ),
@@ -768,6 +768,18 @@ def test_header_value_that_cannot_be_sent_is_refused(value, error):
             {"Transfer-Encoding": "chunked, gzip"},
             ValueError,
             id="transfer-encoding-chunked-not-last",
+        ),
+        pytest.param(
+            b"hello",
+            {"Transfer-Encoding": "chunked, chunked"},
+            ValueError,
+            id="transfer-encoding-chunked-twice",
+        ),
+        pytest.param(
+            b"hello",
+            _transfer_encoding_lines("chunked", "chunked"),
+            ValueError,
+            id="transfer-encoding-chunked-in-two-lines",
         ),
         pytest.param({"a": "1"}, None, TypeError, id="mapping-body"),
     ],
