@@ -691,8 +691,9 @@ class Session(useragent.UserAgent):
                 max_redirects=None if allow_redirects else 0,
             )
             response._elapsed = time.monotonic() - started
-            if stream is False:
-                # preload the data
+            if not stream:
+                # like requests, read the body unless stream=True, which
+                # releases the connection
                 _ = response.content
         # to_string is False on every overload this surface accepts, so the
         # bytes overload of urlopen cannot reach us; response_type is declared

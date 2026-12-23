@@ -723,6 +723,7 @@ from geventhttpclient import errors as _errors
 from geventhttpclient import exceptions as _exceptions
 from geventhttpclient.connectionpool import ConnectionPool as _ConnectionPool
 from tests.common import answering_handler as _answering_handler
+from tests.common import assert_pool_slot_is_free as _assert_pool_slot_is_free
 from tests.common import dead_port_url as _dead_port_url
 from tests.common import server as _server
 
@@ -1093,7 +1094,7 @@ def test_body_errors_are_translated(raw, after, access, expected, bases, cause):
     from it."""
     handler, release = _answering_handler(raw, after)
     with _server(handler), _Session(network_timeout=0.1) as session, _gevent.Timeout(5):
-        response = session.get(_BASE)
+        response = session.get(_BASE, stream=True)
         with pytest.raises(expected) as raised:
             access(response)
         release.set()
@@ -1155,3 +1156,33 @@ def _get_like_the_requests_docs(url, **kwargs):
 def test_requests_docs_code_runs_on_geventhttpclient(make_url, kwargs, expected):
     with _wsgiserver(_docs_app), _gevent.Timeout(5):
         assert _get_like_the_requests_docs(make_url(), **kwargs) == expected
+
+
+_PRELOAD_BODY = b"x" * 64 * 1024
+
+
+def _preload_app(environ, start_response):
+    start_response("200 OK", [("Content-Length", str(len(_PRELOAD_BODY)))])
+    return [_PRELOAD_BODY]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "is_preloaded"),
+    [({}, True), ({"stream": False}, True), ({"stream": True}, False)],
+    ids=["default", "stream-false", "stream-true"],
+)
+def test_session_reads_the_body_unless_streamed(kwargs, is_preloaded):
+    """Like requests, a response is read at once and its connection released,
+    unless stream=True; iterating it afterwards gives the read body."""
+    with _wsgiserver(_preload_app), _Session() as session, _gevent.Timeout(5):
+        response = session.get(_BASE, **kwargs)
+        client = session.clientpool.get_client(_BASE)
+        if is_preloaded:
+            # the only connection of the pool is free for the next request
+            _assert_pool_slot_is_free(client)
+            assert session.get(_BASE).content == _PRELOAD_BODY
+        else:
+            # the response holds the connection until its body is read
+            with pytest.raises(AssertionError):
+                _assert_pool_slot_is_free(client)
+        assert b"".join(response.iter_content(4096)) == _PRELOAD_BODY
