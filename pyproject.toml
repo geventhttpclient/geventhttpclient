@@ -55,6 +55,7 @@ dev = [
     "dpkt",
     "requests",
     "httplib2",
+    "httpx",
 ]
 
 [project.urls]
@@ -113,6 +114,9 @@ archs = ["x86_64", "universal2", "arm64"]
 markers = [
     "network: tests which require internet access"
 ]
+# httpx, a dev dependency, brings anyio, whose pytest plugin imports ssl before
+# tests/conftest.py monkey patches it
+addopts = "-p no:anyio"
 
 [tool.ruff]
 fix = false

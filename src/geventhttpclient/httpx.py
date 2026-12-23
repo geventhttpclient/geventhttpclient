@@ -40,11 +40,14 @@ __all__ = [
     "HTTPError",
     "HTTPStatusError",
     "InvalidURL",
+    "LocalProtocolError",
     "NetworkError",
     "PoolTimeout",
+    "ProtocolError",
     "ProxyError",
     "ReadError",
     "ReadTimeout",
+    "RemoteProtocolError",
     "RequestError",
     "Response",
     "StreamConsumed",
@@ -52,6 +55,7 @@ __all__ = [
     "TimeoutException",
     "TooManyRedirects",
     "TransportError",
+    "UnsupportedProtocol",
     "WriteError",
     "WriteTimeout",
     "delete",
@@ -116,26 +120,46 @@ class TransportError(RequestError):
     """The connection failed at the transport level."""
 
 
-class ConnectError(TransportError):
+class NetworkError(TransportError):
+    """The connection failed or broke."""
+
+
+class ConnectError(NetworkError):
     """The TCP/TLS connection could not be established."""
 
 
-class ReadError(TransportError):
+class ReadError(NetworkError):
     """The connection broke while reading the response."""
 
 
-class WriteError(TransportError):
+class WriteError(NetworkError):
     """The connection broke while sending the request."""
 
 
-class NetworkError(TransportError):
-    """A network error that is neither clearly connect nor read/write."""
+class ProtocolError(TransportError):
+    """A side of the connection violated HTTP."""
+
+
+class LocalProtocolError(ProtocolError):
+    """The request would violate HTTP. Not raised: like everywhere in the
+    package, a request that cannot be sent raises a ValueError or TypeError
+    before anything is sent."""
+
+
+class RemoteProtocolError(ProtocolError):
+    """The server sent a response that violates HTTP."""
 
 
 class ProxyError(TransportError, errors.ProxyError):
     """The proxy did not open the tunnel of a CONNECT request. It is an
     errors.ProxyError too, with the url, status_code and status_line of the
     error it translates."""
+
+
+class UnsupportedProtocol(TransportError, errors.UnsupportedSchemeError):
+    """The URL, also the one of a redirect, has no scheme or one other than
+    http and https. Unlike in httpx, it is an errors.UnsupportedSchemeError
+    too, and so a ValueError."""
 
 
 class TimeoutException(TransportError):
@@ -170,9 +194,10 @@ class DecodingError(RequestError, errors.ContentDecodingError):
     """
 
 
-class InvalidURL(HTTPError, errors.InvalidURL):
-    """The URL could not be parsed or has no http or https scheme or no host.
-    Unlike in httpx, it is a ValueError too."""
+class InvalidURL(errors.InvalidURL):
+    """The URL could not be parsed: a bad port, a bad IPv6 address or no
+    host. Like in httpx, it is no HTTPError; unlike in httpx, it is a
+    ValueError."""
 
 
 class StreamError(RuntimeError):
@@ -206,7 +231,6 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
     (errors.RetriesExceeded, TransportError),
     (errors.UnrewoundBodyError, TransportError),
     (errors.UnsupportedRedirectSchemeError, TransportError),
-    (errors.InvalidURL, InvalidURL),
     # the builtin ConnectionError, an OSError such as a refused connection
     (ConnectionError, ConnectError),
     # a failed name resolution, HostResolutionError included
@@ -214,7 +238,7 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
 )
 
 
-def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError:
+def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError | InvalidURL:
     """Wrap one of the engine's errors into the httpx-named hierarchy."""
     if isinstance(error, HTTPError):
         if error._request is None:
@@ -228,15 +252,20 @@ def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError
         original = getattr(error, "original", None)
         if original is not None:
             # the error of the last attempt says what went wrong
-            translated = _translate(original, request)
-            translated.__cause__ = error
-            return translated
+            translated_original = _translate(original, request)
+            translated_original.__cause__ = error
+            return translated_original
     for base, target in _TRANSLATIONS:
         if isinstance(error, base):
             translated = target(f"{type(error).__name__}: {error}", request=request)
             _copy_proxy_error_fields(error, translated)
             translated.__cause__ = error
             return translated
+    if isinstance(error, errors.InvalidURL):
+        # like in httpx, an InvalidURL is no HTTPError and has no request
+        invalid_url = InvalidURL(f"{type(error).__name__}: {error}")
+        invalid_url.__cause__ = error
+        return invalid_url
     # OSError covers EPIPE, ECONNRESET and the like
     translated = NetworkError(f"{type(error).__name__}: {error}", request=request)
     translated.__cause__ = error
@@ -489,7 +518,7 @@ class Client(Session):
             yield
         except _ENGINE_ERRORS as error:
             translated = _translate(error, None)
-            if translated._request is None:
+            if isinstance(translated, HTTPError) and translated._request is None:
                 translated._request = getattr(error, "request", None)
             raise translated from translated.__cause__
 

@@ -145,6 +145,14 @@ level); HTTP/2 and mounts are out of scope.
 
 A header whose value is `None` raises a `TypeError`, like in `httpx`.
 
+Errors are raised as the exceptions of `httpx`, from `geventhttpclient.httpx`, with the same names
+and bases: `HTTPError`, `RequestError`, `TransportError`, `NetworkError` (`ConnectError`,
+`ReadError`, `WriteError`), `ProtocolError` (`LocalProtocolError`, `RemoteProtocolError`),
+`ProxyError`, `UnsupportedProtocol`, `TimeoutException` (`ConnectTimeout`, `ReadTimeout`,
+`WriteTimeout`, `PoolTimeout`), `TooManyRedirects`, `DecodingError`, `HTTPStatusError`, `InvalidURL`
+(no `HTTPError`, like in `httpx`), `StreamError` and `StreamConsumed`. The error of the engine is
+the `__cause__`.
+
 ### http.client / httplib
 
 `geventhttpclient.httplib` contains drop-in replacements for the `http.client` connection and

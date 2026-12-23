@@ -8,6 +8,7 @@ from datetime import timedelta
 import brotli
 import gevent
 import gevent.event
+import httpx as httpx_library
 import pytest
 
 from geventhttpclient import errors, httpx, requests
@@ -448,6 +449,45 @@ def test_elapsed_and_cookies_are_inherited_from_requests_surface():
         response = client.request("GET", f"{BASE}/target")
         assert isinstance(response.elapsed, timedelta)
         assert {cookie.name for cookie in response.cookies} == {"a", "b"}
+
+
+_MIRRORED_EXCEPTIONS = [
+    "HTTPError",
+    "RequestError",
+    "HTTPStatusError",
+    "TransportError",
+    "NetworkError",
+    "ConnectError",
+    "ReadError",
+    "WriteError",
+    "ProtocolError",
+    "LocalProtocolError",
+    "RemoteProtocolError",
+    "ProxyError",
+    "UnsupportedProtocol",
+    "TimeoutException",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "WriteTimeout",
+    "PoolTimeout",
+    "TooManyRedirects",
+    "DecodingError",
+    "InvalidURL",
+    "StreamError",
+    "StreamConsumed",
+]
+
+
+@pytest.mark.parametrize("name", _MIRRORED_EXCEPTIONS)
+def test_exception_hierarchy_matches_httpx(name):
+    ours = getattr(httpx, name)
+    theirs = getattr(httpx_library, name)
+    assert name in httpx.__all__
+    assert {other for other in _MIRRORED_EXCEPTIONS if issubclass(ours, getattr(httpx, other))} == {
+        other for other in _MIRRORED_EXCEPTIONS if issubclass(theirs, getattr(httpx_library, other))
+    }
+    for builtin in (OSError, ValueError, TypeError, RuntimeError):
+        assert issubclass(ours, builtin) or not issubclass(theirs, builtin)
 
 
 _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
