@@ -614,39 +614,55 @@ def test_redirect_to_foreign_scheme_is_refused_end_to_end():
         UserAgent().urlopen(LISTENER_URL)
 
 
-def test_redirect_keeps_head_method():
-    """RFC 9110 section 15.4: method changes follow the status code's
-    semantics; HEAD survives 301/302/303 like in requests and browsers."""
-    for code in (301, 302, 303):
-        req = CompatRequest("https://example.com/", method="HEAD", headers=Headers())
-        req.redirect(code, "/other")
-        assert req.method == "HEAD"
-        assert req.payload is None
+_REDIRECT_METHOD_CASES = [
+    ("POST", 301, "GET", b""),
+    ("POST", 302, "GET", b""),
+    ("POST", 303, "GET", b""),
+    ("PUT", 301, "PUT", b"data"),
+    ("PUT", 302, "PUT", b"data"),
+    ("PUT", 303, "GET", b""),
+    ("PATCH", 301, "PATCH", b"data"),
+    ("PATCH", 302, "PATCH", b"data"),
+    ("DELETE", 301, "DELETE", b"data"),
+    ("DELETE", 302, "DELETE", b"data"),
+    ("DELETE", 303, "GET", b""),
+    ("OPTIONS", 301, "OPTIONS", b"data"),
+    ("OPTIONS", 302, "OPTIONS", b"data"),
+    ("HEAD", 301, "HEAD", b""),
+    ("HEAD", 302, "HEAD", b""),
+    ("HEAD", 303, "HEAD", b""),
+    ("POST", 307, "POST", b"data"),
+    ("POST", 308, "POST", b"data"),
+]
 
 
-def test_redirect_rewrites_post_to_get():
-    for code in (301, 302, 303):
-        req = CompatRequest("https://example.com/", method="POST", headers=Headers(), payload=b"x")
-        req.redirect(code, "/other")
-        assert req.method == "GET"
-        assert req.payload is None
-
-
-def test_redirect_keeps_head_method_end_to_end():
-    methods = []
+@pytest.mark.parametrize(
+    ("method", "code", "sent_method", "sent_body"),
+    _REDIRECT_METHOD_CASES,
+    ids=[f"{method}-{code}" for method, code, _, _ in _REDIRECT_METHOD_CASES],
+)
+def test_redirect_method_and_body(method, code, sent_method, sent_body):
+    """RFC 9110 section 15.4: 303 turns anything but HEAD into GET, 301 and
+    302 only POST; every other method is resent with its whole body. A GET
+    carries neither the body nor its Transfer-Encoding."""
+    received = []
 
     def handler(env, start_response):
-        methods.append(env["REQUEST_METHOD"])
+        body = env["wsgi.input"].read()
         if env["PATH_INFO"] == "/":
-            start_response("301 Moved Permanently", [("Location", "target")])
+            start_response(f"{code} Redirect", [("Location", "target")])
             return []
+        received.append((env["REQUEST_METHOD"], body, env.get("HTTP_TRANSFER_ENCODING")))
         start_response("200 OK", [])
-        return [b"done"]
+        return []
 
-    with wsgiserver(handler):
-        resp = UserAgent().urlopen(LISTENER_URL, method="HEAD")
+    payload = None if method == "HEAD" else b"data"
+    headers = {"Transfer-Encoding": "chunked"} if payload else None
+    with wsgiserver(handler), gevent.Timeout(3):
+        resp = UserAgent().urlopen(LISTENER_URL, method=method, headers=headers, payload=payload)
         assert resp.status_code == 200
-    assert methods == ["HEAD", "HEAD"]
+    transfer_encoding = "chunked" if sent_body else None
+    assert received == [(sent_method, sent_body, transfer_encoding)]
 
 
 def test_list_header_value_reaches_the_wire_as_two_field_lines():

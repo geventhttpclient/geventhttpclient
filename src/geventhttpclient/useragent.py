@@ -229,23 +229,32 @@ class CompatRequest(urllib.request.Request):
             snapshot.headers = self.headers.copy()
         return snapshot
 
+    def _should_redirect_as_get(self, code: int) -> bool:
+        """Whether a redirect with this status code is followed with GET.
+
+        RFC 9110 section 15.4.4: a 303 is followed with GET, HEAD stays HEAD.
+        Sections 15.4.2 and 15.4.3: on a 301 or 302 a user agent may change
+        POST to GET for historical reasons; every other method is kept with
+        its payload, like on 307 and 308. requests and httpx also turn the
+        other methods into GET on a 302; that quirk is not rebuilt.
+        """
+        if code == 303:
+            return self.method != "HEAD"
+        return code in (301, 302) and self.method == "POST"
+
     def _drop_payload(self) -> None:
-        if self.method != "HEAD":
-            # RFC 9110 section 15.4: an automatic redirect changes the
-            # request method according to the redirecting status code's
-            # semantics. That rewrites body-carrying methods to GET; HEAD
-            # stays HEAD, like requests and browsers keep it.
-            self.method = "GET"
+        """Turn the request into a GET without a payload."""
+        self.method = "GET"
         self.payload = None
-        for item in ("content-length", "content-type", "content-encoding"):
+        for item in ("content-length", "content-type", "content-encoding", "transfer-encoding"):
             self.headers.discard(item)
 
     def _rewind_payload(self) -> None:
-        """307/308 keep method and payload: the payload is rewound so the
-        resent request carries the full body again. After the first send the
-        stream sits at its end and the redirected request would ship an empty
-        body under the original length, leaving the server waiting for bytes
-        that never arrive."""
+        """A redirect which keeps the method keeps the payload: it is rewound
+        so the resent request carries the full body again. After the first
+        send the stream sits at its end and the redirected request would ship
+        an empty body under the original length, leaving the server waiting
+        for bytes that never arrive."""
         if not _rewind_body(self.payload, self._payload_position):
             raise UnrewoundBodyError(
                 self.url, "payload cannot be rewound and resent after a redirect"
@@ -268,11 +277,12 @@ class CompatRequest(urllib.request.Request):
                 self.url, f"refusing to follow redirect to {new_url.scheme!r} URL"
             )
         self.set_url(new_url)
-        if code in (301, 302, 303):
+        if self._should_redirect_as_get(code):
             self._drop_payload()
         else:
-            # 307/308 keep the payload: rewind what was sent so far, the
-            # whole body belongs to the redirected request again
+            # the method is kept, and with it the payload: rewind what was
+            # sent so far, the whole body belongs to the redirected request
+            # again
             self._rewind_payload()
         self._drop_cookies()
         if not self._is_same_origin():
