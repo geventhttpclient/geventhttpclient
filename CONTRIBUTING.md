@@ -71,7 +71,8 @@ NON_GEVENT=1 uv run pytest              # the whole suite without monkey patchin
 - The test servers listen on one fixed local port (`tests/common.py`). The suite runs in one
   process, without `pytest -n`, and only one test run at a time on a machine.
 - The continuous integration runs on every push to a pull request: Python 3.11 to 3.15 on Linux,
-  Python 3.15 on macOS and Windows, a run without monkey patching, and mypy.
+  Python 3.15 on Windows, a run without monkey patching, and mypy. macOS runs only for pushes to
+  master, as its hosted runners are scarce.
 - A change to the hot path (the parser, `HTTPClient.request`, the connection pool, the response) is
   measured against master with the harness in [benchmarks](benchmarks/README.md).
 
