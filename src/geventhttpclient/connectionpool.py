@@ -9,6 +9,7 @@ import gevent.queue
 import gevent.socket
 import gevent.ssl
 from gevent import lock
+from gevent.monkey import get_original
 from gevent.ssl import create_default_context
 
 _certs = get_default_verify_paths()
@@ -21,6 +22,11 @@ if not _CA_CERTS or os.path.isdir(_CA_CERTS):
 
 DEFAULT_CONNECTION_TIMEOUT = 5.0
 DEFAULT_NETWORK_TIMEOUT = 5.0
+
+# select() fails for file descriptors >= FD_SETSIZE, usually 1024, poll() does
+# not. Windows only has select(), but without that limit. The original is fine
+# also after monkey patching, as it is never asked to wait.
+_poll = get_original("select", "poll") if hasattr(select, "poll") else None
 
 
 class ConnectionPool:
@@ -192,7 +198,7 @@ class ConnectionPool:
     def _is_socket_alive(self, sock: gevent.socket.socket | None) -> bool:
         """Check if a socket is still connected and alive.
 
-        Uses select() to check if socket is readable. An idle keep-alive socket
+        Polls the socket to check if it is readable. An idle keep-alive socket
         should NOT be readable.
 
         Returns False if connection is closed or broken.
@@ -204,6 +210,10 @@ class ConnectionPool:
             if sock.fileno() < 0:
                 return False
             # If the socket is readable while idle, it's either a FIN or dirty.
+            if _poll is not None:
+                poller = _poll()
+                poller.register(sock, select.POLLIN)
+                return not poller.poll(0)
             ready_to_read, _, _ = select.select([sock], [], [], 0.0)
             return not ready_to_read
         except (OSError, ValueError):
