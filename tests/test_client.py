@@ -323,21 +323,42 @@ def test_post_chunked_request_with_header():
         assert response.status_code == 200
 
 
-def test_post_chunked_request_auto_for_iterator_body():
-    body = b"0123456789" * 500
-    blocks = (body[i : i + 100] for i in range(0, len(body), 100))
-    with server(chunked_echo_handler(body)):
-        client = HTTPClient(*LISTENER)
-        response = client.post("/", body=blocks)
-        assert response.status_code == 200
+def _pipe_body(data):
+    read_fd, write_fd = os.pipe()
+    os.write(write_fd, data)
+    os.close(write_fd)
+    return os.fdopen(read_fd, "rb")
 
 
-def test_post_chunked_request_auto_for_file_without_fileno():
-    body = b"y" * 12345
+def _socket_body(data):
+    reader, writer = socket.socketpair()
+    writer.sendall(data)
+    writer.close()
+    body = reader.makefile("rb")
+    reader.close()  # the file keeps the socket open
+    return body
+
+
+@pytest.mark.parametrize(
+    "make_body",
+    [
+        pytest.param(
+            lambda data: (data[i : i + 100] for i in range(0, len(data), 100)), id="generator"
+        ),
+        pytest.param(io.BytesIO, id="file-without-fileno"),
+        pytest.param(_pipe_body, id="pipe"),
+        pytest.param(_socket_body, id="socket"),
+    ],
+)
+def test_post_chunked_request_auto_for_body_of_unknown_length(make_body):
+    # small enough for the buffer of a pipe nobody reads from yet
+    body = b"0123456789" * 300
+    request_body = make_body(body)
     with server(chunked_echo_handler(body)):
-        client = HTTPClient(*LISTENER)
-        response = client.post("/", body=io.BytesIO(body))
+        client = HTTPClient(*LISTENER, block_size=1024)
+        response = client.post("/", body=request_body)
         assert response.status_code == 200
+    request_body.close()
 
 
 def test_post_chunked_request_empty_body_with_header():
@@ -554,6 +575,38 @@ def test_file_post(tmp_path):
         client = HTTPClient(*LISTENER)
         with open(fpath, "rb") as body:
             client.post("/", body)
+
+
+class _GrowingFile(io.FileIO):
+    """A regular file to which more data is appended once it is being sent."""
+
+    grown = False
+
+    def read(self, size=-1):
+        if not self.grown:
+            self.grown = True
+            with open(self.name, "ab") as appender:
+                appender.write(b"GET /smuggled HTTP/1.1\r\n\r\n")
+        return super().read(size)
+
+
+def test_file_body_is_sent_up_to_its_announced_length(tmp_path):
+    uploads = []
+
+    def handler(sock, addr):
+        head, _, data = read_headers(sock).partition(b"\r\n\r\n")
+        length = int(parse_request_headers(head.decode("latin-1"))["content-length"])
+        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        # the client closes the connection after the response
+        while block := sock.recv(4096):
+            data += block
+        uploads.append((length, data))
+
+    path = tmp_path / "body"
+    path.write_bytes(b"0123456789")
+    with server(handler), _GrowingFile(path) as body:
+        assert HTTPClient(*LISTENER).post("/", body=body).status_code == 200
+    assert uploads == [(10, b"0123456789")]
 
 
 def test_bytes_post():

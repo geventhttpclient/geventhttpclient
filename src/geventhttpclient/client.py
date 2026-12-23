@@ -2,6 +2,7 @@ import base64
 import errno
 import os
 import re
+import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import IO, Any
 
@@ -72,20 +73,22 @@ METHOD_TRACE = "TRACE"
 
 
 def _get_body_length(body: Any) -> int | None:
-    """
-    Get len of string or file
+    """Return the number of bytes the body sends, None if that is unknown.
 
-    :param body:
-    :return:
-    :rtype: int
+    Only a regular file has a size: the `st_size` of a pipe, a socket or a
+    device is not the number of bytes they deliver, so such a body is sent
+    with chunked transfer coding (RFC 9112 section 6.3).
     """
     try:
         size = len(body)
     except TypeError:
         try:
-            size = os.fstat(body.fileno()).st_size
+            file_stat = os.fstat(body.fileno())
         except (AttributeError, OSError):
             return None
+        if not stat.S_ISREG(file_stat.st_mode):
+            return None
+        size = file_stat.st_size
     if hasattr(body, "read"):
         # a file is sent from its current position on
         size = max(size - (_get_body_position(body) or 0), 0)
@@ -486,6 +489,9 @@ class HTTPClient:
 
         attempts_left = self._connection_pool.size + 1
         body_position = _get_body_position(body)
+        # a file body is sent up to the length announced in the request head,
+        # also when the file grows meanwhile
+        body_length = None if chunked else _get_body_length(body)
         body_started = False
 
         def prepare_resend() -> bool:
@@ -540,7 +546,7 @@ class HTTPClient:
                         # connection during the body may have answered already
                         pre_buffered = remainder
                         body_started = True
-                        self._send_body_after_continue(sock, body, chunked)
+                        self._send_body_after_continue(sock, body, body_length, chunked)
                 elif chunked:
                     if body:
                         sock.sendall(_request)
@@ -556,7 +562,8 @@ class HTTPClient:
                         sock.sendall(_request + body)
                     else:
                         sock.sendall(_request)
-                        sock.sendfile(body)
+                        if body_length:
+                            sock.sendfile(body, count=body_length)
                 else:
                     sock.sendall(_request)
             except gevent.socket.error as e:
@@ -612,6 +619,7 @@ class HTTPClient:
         self,
         sock: gevent.socket.socket,
         body: str | bytes | bytearray | memoryview | IO[bytes] | Iterable[bytes],
+        body_length: int | None,
         chunked: bool,
     ) -> None:
         """Send the request body after an interim 100 Continue response."""
@@ -623,8 +631,8 @@ class HTTPClient:
                 sock.sendall(b"0\r\n\r\n")
         elif isinstance(body, bytes):
             sock.sendall(body)
-        elif body:
-            sock.sendfile(body)
+        elif body_length:
+            sock.sendfile(body, count=body_length)
 
     def _wait_for_continue_response(
         self, sock: gevent.socket.socket, method: str
