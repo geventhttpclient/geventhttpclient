@@ -2,6 +2,8 @@
 
 import base64
 import gzip
+import inspect
+import ssl
 import zlib
 from contextlib import contextmanager, nullcontext
 from datetime import timedelta
@@ -28,6 +30,7 @@ from tests.common import (
     LISTENER,
     answering_handler,
     dead_port_url,
+    header_echo_server,
     read_headers,
     server,
     wsgiserver,
@@ -594,6 +597,38 @@ def test_elapsed_and_cookies_are_inherited_from_requests_surface():
         assert {cookie.name for cookie in response.cookies} == {"a", "b"}
 
 
+# the parameters of httpx that geventhttpclient.httpx does not take, with the reason
+_MISSING_PARAMETERS = {
+    "cert": "deprecated in httpx; a client certificate goes into the ssl_options of the engine",
+    "http1": "the engine speaks HTTP/1.1 only",
+    "http2": "the engine speaks HTTP/1.1 only",
+    "mounts": "the engine is the only transport",
+    "transport": "the engine is the only transport",
+    "limits": "the engine limits the connections per host, with its concurrency option",
+    "event_hooks": "the engine has no hooks",
+    "default_encoding": "the default encoding is utf-8",
+}
+
+
+def _describe_parameters(function):
+    """Return name, kind and default of the parameters of function that
+    httpx has too."""
+    return [
+        (parameter.name, parameter.kind, repr(parameter.default))
+        for parameter in inspect.signature(function).parameters.values()
+        if parameter.name not in _MISSING_PARAMETERS and parameter.kind is not parameter.VAR_KEYWORD
+    ]
+
+
+@pytest.mark.parametrize("name", ["Client"])
+def test_signature_matches_httpx(name):
+    """The parameters have the names, kinds and defaults of httpx; Client
+    takes the options of the engine as further keyword arguments."""
+    assert _describe_parameters(getattr(httpx, name)) == _describe_parameters(
+        getattr(httpx_library, name)
+    )
+
+
 _MIRRORED_EXCEPTIONS = [
     "HTTPError",
     "RequestError",
@@ -644,6 +679,15 @@ _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
         ("GET", dead_port_url, {"max_retries": 0}, ConnectError),
         # the server never answers the TLS handshake
         ("GET", lambda: f"https://127.0.0.1:{LISTENER[1]}/", _TIMEOUTS, ConnectTimeout),
+        # like in httpx, a single timeout applies to the connect too
+        ("GET", lambda: f"https://127.0.0.1:{LISTENER[1]}/", {"timeout": 0.1}, ConnectTimeout),
+        (
+            "GET",
+            lambda: f"https://127.0.0.1:{LISTENER[1]}/",
+            {"timeout": httpx.Timeout(5.0, connect=0.1)},
+            ConnectTimeout,
+        ),
+        ("GET", lambda: BASE, {"timeout": 0.1}, ReadTimeout),
         ("GET", lambda: BASE, _TIMEOUTS, ReadTimeout),
         ("POST", lambda: BASE, _TIMEOUTS, ReadTimeout),
         ("GET", lambda: f"127.0.0.1:{LISTENER[1]}/", {}, httpx.UnsupportedProtocol),
@@ -655,6 +699,9 @@ _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
     ids=[
         "refused",
         "connect-timeout",
+        "connect-timeout-float",
+        "connect-timeout-object",
+        "read-timeout-float",
         "read-timeout-get",
         "read-timeout-post",
         "missing-scheme",
@@ -666,7 +713,8 @@ _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
 def test_engine_errors_are_translated(method, make_url, client_kwargs, expected):
     release = gevent.event.Event()
 
-    with server(lambda sock, addr: release.wait(5)):
+    # less than the connect timeout of the engine
+    with server(lambda sock, addr: release.wait(5)), gevent.Timeout(4):
         with Client(**client_kwargs) as client, pytest.raises(expected) as raised:
             client.request(method, make_url())
         release.set()
@@ -847,6 +895,24 @@ def test_interruption_is_raised_as_it_is(interruption, client_class):
         fetching.kill(interruption)
         release.set()
     assert fetching.value is interruption
+
+
+@pytest.mark.parametrize(
+    "cookies",
+    [{"a": "1", "b": "2"}, [("a", "1"), ("b", "2")], None],
+    ids=["dict", "pairs", "cookiejar"],
+)
+def test_client_sends_its_cookies(cookies):
+    if cookies is None:
+        cookies = httpx_library.Cookies({"a": "1", "b": "2"}).jar
+    with header_echo_server() as received, Client(cookies=cookies) as client:
+        client.get(BASE)
+    assert received[0].headers["cookie"] == "a=1; b=2"
+
+
+def test_verify_with_an_ssl_context_is_not_supported():
+    with pytest.raises(NotImplementedError):
+        Client(verify=ssl.create_default_context())
 
 
 def test_none_default_header_value_raises_a_type_error():

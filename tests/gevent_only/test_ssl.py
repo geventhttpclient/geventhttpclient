@@ -5,6 +5,7 @@ import gevent
 import pytest
 
 from geventhttpclient import HTTPClient, httpx, requests
+from tests.common import LISTENER
 from tests.test_ssl import CERT, check_client_cert_required, simple_ssl_response, sslserver
 
 # Local SSL tests relying on the gevent SSL server. The client-side handshake
@@ -66,3 +67,28 @@ def test_verify_self_signed_fail_raises_the_error_of_the_surface(agent_type, exp
     assert type(error.__cause__) is CertificateError
     assert error.request.url == url
     assert getattr(error, "response", None) is None
+
+
+def _ssl_get(**kw):
+    with sslserver(simple_ssl_response), httpx.Client(**kw) as client, gevent.Timeout(3):
+        return client.get(f"https://127.0.0.1:{LISTENER[1]}/").status_code
+
+
+@pytest.mark.parametrize(
+    ("verify", "expected"),
+    [
+        (False, None),
+        # OpenSSL words its messages differently between versions
+        (True, "self"),
+        # the certificate verifies, its host name does not match
+        (CERT, "mismatch"),
+    ],
+    ids=["off", "default-ca", "ca-file"],
+)
+def test_httpx_verify_chooses_what_is_verified(verify, expected):
+    if expected is None:
+        assert _ssl_get(verify=verify) == 200
+        return
+    with pytest.raises(httpx.ConnectError) as raised:
+        _ssl_get(verify=verify)
+    assert expected in raised.value.__cause__.verify_message

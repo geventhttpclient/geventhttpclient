@@ -91,6 +91,25 @@ def test_plain_http_via_proxy_with_auth():
         assert response.read() == b"proxied!"
 
 
+@pytest.mark.parametrize(
+    ("proxy", "expect_auth"),
+    [
+        (f"http://{LISTENER[0]}:{LISTENER[1]}", False),
+        (f"http://user:pass@{LISTENER[0]}:{LISTENER[1]}", True),
+    ],
+    ids=["plain", "with-auth"],
+)
+def test_httpx_proxy_argument(proxy, expect_auth):
+    with server(plain_proxy_handler(expect_auth)), httpx.Client(proxy=proxy) as client:
+        response = client.get(f"http://{TARGET_HOST}/path")
+    assert response.content == b"proxied!"
+
+
+def test_httpx_proxy_over_tls_is_not_supported():
+    with pytest.raises(NotImplementedError):
+        httpx.Client(proxy=f"https://{LISTENER[0]}:{LISTENER[1]}")
+
+
 def _get_with_client(**proxy_kw):
     client = proxy_client(
         port=443, ssl=True, insecure=True, ssl_options={"ca_certs": CERT}, **proxy_kw
