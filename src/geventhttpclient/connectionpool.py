@@ -224,8 +224,12 @@ class ConnectionPool:
 
     def get_socket(self) -> gevent.socket.socket:
         """get a socket from the pool. This blocks until one is available."""
+        if self._closed:
+            raise RuntimeError("connection pool closed")
         self._semaphore.acquire()
         if self._closed:
+            # closed while waiting for a slot
+            self._semaphore.release()
             raise RuntimeError("connection pool closed")
 
         # Try to get a valid connection from the pool
@@ -258,8 +262,8 @@ class ConnectionPool:
                 sock.close()
             except:  # noqa
                 pass
-            return
-        self._socket_queue.put(sock)
+        else:
+            self._socket_queue.put(sock)
         self._semaphore.release()
 
     def release_socket(self, sock: gevent.socket.socket) -> None:
@@ -268,8 +272,7 @@ class ConnectionPool:
             sock.close()
         except:  # noqa
             pass
-        if not self._closed:
-            self._semaphore.release()
+        self._semaphore.release()
 
 
 def init_ssl_context(

@@ -25,6 +25,7 @@ from geventhttpclient.response import HTTPConnectionClosed
 from tests.common import (
     HTTPBIN_HOST,
     LISTENER,
+    assert_pool_slot_is_free,
     check_upload,
     header_echo_server,
     parse_request_headers,
@@ -188,6 +189,66 @@ def test_response_chunks_iter():
         response = client.get("/")
         chunks = [next(response), *response]
         assert b"".join(chunks) == b"0123456789"
+
+
+@pytest.mark.parametrize("length", [None, -1, -2], ids=["none", "minus-one", "minus-two"])
+@pytest.mark.parametrize("body", [b"a\nb\n", b"x" * 65536], ids=["small", "multi-packet"])
+def test_read_without_length_reads_the_whole_body(body, length):
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+
+    with server(handler):
+        assert HTTPClient(*LISTENER).get("/").read(length) == body
+
+
+@pytest.mark.parametrize(
+    "read",
+    [lambda r: r.read(), lambda r: r.read(1024), lambda r: r.readline(), lambda r: b"".join(r)],
+    ids=["read", "read-length", "readline", "iteration"],
+)
+def test_reading_a_released_incomplete_response_raises(read):
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: 10240\r\n\r\n" + b"x" * 100)
+        sock.recv(1)
+
+    with server(handler):
+        response = HTTPClient(*LISTENER).get("/")
+        response.release()
+        with pytest.raises(HTTPConnectionClosed):
+            read(response)
+
+
+@pytest.mark.parametrize("status", [100, 102, 103], ids=["continue", "processing", "early-hints"])
+def test_body_after_interim_response_is_complete(status):
+    body = b"x" * 65536
+
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(b"HTTP/1.1 %d Interim\r\n\r\n" % status)
+        sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: %d\r\n\r\n" % len(body))
+        sock.sendall(body)
+
+    with server(handler):
+        response = HTTPClient(*LISTENER).get("/")
+        assert response.status_code == 200
+        assert response.read() == body
+
+
+def test_head_response_with_a_body_does_not_reuse_the_connection():
+    connections = []
+
+    def handler(sock, addr):
+        connections.append(addr)
+        while sock.recv(4096):
+            sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: 4\r\n\r\ndone")
+
+    with server(handler):
+        client = HTTPClient(*LISTENER)
+        assert client.head("/").status_code == 200
+        assert client.head("/").status_code == 200
+    assert len(connections) == 2
 
 
 def early_reject_handler(sock, addr):
@@ -567,6 +628,29 @@ def test_response_context_manager(httpbin):
         assert response.status_code == 200
         r = response
     assert r._sock is None  # released
+
+
+def test_closed_client_refuses_requests_and_frees_the_pool_slot():
+    def handler(sock, addr):
+        read_headers(sock)
+        # the body is never sent, the response holds the only pool slot
+        sock.sendall(b"HTTP/1.1 200 Ok\r\nContent-Length: 2\r\n\r\n")
+        sock.recv(1)
+
+    with server(handler), gevent.Timeout(2):
+        client = HTTPClient(*LISTENER)
+        response = client.get("/")
+        waiting = gevent.spawn(client.get, "/")
+        gevent.sleep(0)  # let it wait for the slot
+        assert not waiting.ready()
+        client.close()
+        response.release()
+        with pytest.raises(RuntimeError):
+            waiting.get()
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                client.get("/")
+        assert_pool_slot_is_free(client)
 
 
 @pytest.mark.network
