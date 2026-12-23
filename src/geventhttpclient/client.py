@@ -76,24 +76,21 @@ METHOD_TRACE = "TRACE"
 def _get_body_length(body: Any) -> int | None:
     """Return the number of bytes the body sends, None if that is unknown.
 
-    Only a regular file has a size: the `st_size` of a pipe, a socket or a
+    Only bytes-like data and a regular file have a length: the len() of an
+    iterable counts its items, and the `st_size` of a pipe, a socket or a
     device is not the number of bytes they deliver, so such a body is sent
     with chunked transfer coding (RFC 9112 section 6.3).
     """
+    if isinstance(body, (bytes, bytearray, memoryview)):
+        return memoryview(body).nbytes
     try:
-        size = len(body)
-    except TypeError:
-        try:
-            file_stat = os.fstat(body.fileno())
-        except (AttributeError, OSError):
-            return None
-        if not stat.S_ISREG(file_stat.st_mode):
-            return None
-        size = file_stat.st_size
-    if hasattr(body, "read"):
-        # a file is sent from its current position on
-        size = max(size - (_get_body_position(body) or 0), 0)
-    return size
+        file_stat = os.fstat(body.fileno())
+    except (AttributeError, OSError):
+        return None
+    if not stat.S_ISREG(file_stat.st_mode):
+        return None
+    # a file is sent from its current position on
+    return max(file_stat.st_size - (_get_body_position(body) or 0), 0)
 
 
 def _get_body_position(body: Any) -> int | None:
@@ -173,16 +170,15 @@ def _uses_chunked_transfer(
     """Check whether the body must be sent with chunked transfer coding.
 
     That is the case when the caller requested `Transfer-Encoding: chunked`,
-    or when the body is a stream of unknown length (iterable or file-like
-    object without usable fileno) that cannot be announced with a
-    Content-Length.
+    or when the length of the body is unknown (see `_get_body_length`) and
+    cannot be announced with a Content-Length.
     """
     if _is_chunked_transfer_requested(header_fields):
         return True
     if body is None:
         # No body at all; unknown-length streams are chunked, None is not.
         return False
-    return not isinstance(body, (bytes, bytearray, memoryview)) and _get_body_length(body) is None
+    return _get_body_length(body) is None
 
 
 def _requests_100_continue(header_fields: HeadersDataType) -> bool:
@@ -500,9 +496,14 @@ class HTTPClient:
         elif isinstance(body, str):
             body = body.encode("utf-8")
         elif isinstance(body, (bytearray, memoryview)):
-            # sending takes bytes or a file; for a memoryview of wider items
-            # len() would not be the number of bytes either
+            # sending takes bytes or a file
             body = bytes(body)
+        elif isinstance(body, Mapping):
+            # iterating would send the keys only
+            raise TypeError(
+                "request body must be bytes, str, a file or an iterable of bytes, not "
+                + type(body).__name__
+            )
 
         # the same case-insensitive merge `_build_request` performs before
         # deciding on the Content-Length header
