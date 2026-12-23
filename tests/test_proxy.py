@@ -1,8 +1,9 @@
 import base64
 
+import gevent
 import pytest
 
-from geventhttpclient import HTTPClient
+from geventhttpclient import HTTPClient, httplib
 from tests.common import LISTENER, server
 from tests.test_ssl import CERT
 
@@ -99,3 +100,11 @@ def test_proxy_auth_rejected():
         )
         with pytest.raises(RuntimeError, match="407"):
             client.get("/path")
+
+
+def test_httplib_proxy_auth_rejected():
+    with server(reject_proxy_handler()), gevent.Timeout(5):
+        connection = httplib.HTTPConnection(*LISTENER)
+        connection.set_tunnel(TARGET_HOST, 443)
+        with pytest.raises(OSError, match="407"):
+            connection.request("GET", "/path")

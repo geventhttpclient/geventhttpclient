@@ -66,6 +66,27 @@ class ClientPool:
 with geventhttpclient.httplib.patched():
     import httplib2
 
+    class Response(httplib2.Response):
+        """httplib2.Response that takes a response of the httplib shim like a stdlib one.
+
+        httplib2.Response takes the merged header fields, the status as str, the
+        reason and the version only in its branch for an
+        http.client.HTTPResponse. http.client is not patched at request time,
+        so that isinstance check fails for the shim response, and the generic
+        branch keeps the last line of each field and no reason or version.
+        These are the steps of that http.client branch.
+        """
+
+        def __init__(self, info: Any) -> None:
+            super().__init__(info)
+            if isinstance(info, geventhttpclient.httplib.HTTPResponse):
+                self.update((field.lower(), value) for field, value in info.headers.itermerged())
+                self["status"] = str(info.status)
+                self.reason = info.reason
+                self.version = info.version
+
+    httplib2.Response = Response
+
     class Http:
         """Imitate a httplib2.Http client. Except that it is now run concurrently."""
 

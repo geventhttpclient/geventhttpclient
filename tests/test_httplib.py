@@ -1,11 +1,24 @@
 import gzip
 import http.client
+import io
+import urllib.error
 import urllib.request
 
+import gevent
 import pytest
 
 from geventhttpclient.httplib import HTTPConnection, patched
-from tests.common import HTTPBIN_HOST, LISTENER, server
+from tests.common import (
+    HTTPBIN_HOST,
+    LISTENER,
+    LISTENER_URL,
+    keep_alive_server,
+    read_headers,
+    server,
+)
+
+# larger than a read of the response, so the body is read after getresponse()
+BIG_BODY = b"x" * 65536
 
 
 def wrong_response_status_line(sock, addr):
@@ -13,11 +26,24 @@ def wrong_response_status_line(sock, addr):
     sock.sendall(b"HTTP/1.1 apfais df0 asdf\r\n\r\n")
 
 
-def test_httplib_exception():
-    with server(wrong_response_status_line):
+def close_without_response(sock, addr):
+    read_headers(sock)
+    sock.close()
+
+
+@pytest.mark.parametrize(
+    ("handler", "exception"),
+    [
+        (wrong_response_status_line, http.client.HTTPException),
+        (close_without_response, http.client.RemoteDisconnected),
+    ],
+    ids=["wrong-status-line", "closed-without-response"],
+)
+def test_httplib_exception(handler, exception):
+    with server(handler), gevent.Timeout(5):
         connection = HTTPConnection(*LISTENER)
         connection.request("GET", "/")
-        with pytest.raises(http.client.HTTPException):
+        with pytest.raises(exception):
             connection.getresponse()
 
 
@@ -38,9 +64,11 @@ def test_success_response():
         connection = HTTPConnection(*LISTENER)
         connection.request("GET", "/")
         response = connection.getresponse()
+        assert (response.status, response.reason) == (200, "Ok")
         assert response.should_keep_alive()
         assert response.message_complete
         assert not response.should_close()
+        response.flush()
         assert response.read().decode() == "Hello World!"
         assert response.content_length == 12
 
@@ -120,6 +148,80 @@ def test_msg_items_are_a_reiterable_list():
         assert first == second
         assert ("set-cookie", "foo=bar") in first
         assert ("set-cookie", "baz=bar") in first
+
+
+@pytest.mark.parametrize(
+    "read_lines",
+    [
+        lambda f: (f.readline(), f.readline(), f.readline(), f.readline()),
+        lambda f: (f.readline(1), f.readline(5), f.readline(0), f.read()),
+        list,
+        lambda f: f.readlines(),
+        lambda f: (f.readlines(3), f.read()),
+    ],
+    ids=["readline", "readline-limit", "iteration", "readlines", "readlines-hint"],
+)
+def test_lines_are_split_like_io(read_lines):
+    body = b"a\nbc\r\nd"
+    with keep_alive_server(body), gevent.Timeout(5):
+        connection = HTTPConnection(*LISTENER)
+        connection.request("GET", "/")
+        assert read_lines(connection.getresponse()) == read_lines(io.BytesIO(body))
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    ("request_headers", "response_headers", "connections"),
+    [
+        ({}, b"", 1),
+        ({"Connection": "close"}, b"", 2),
+        ({}, b"Connection: close\r\n", 2),
+    ],
+    ids=["keep-alive", "request-closes", "response-closes"],
+)
+def test_connection_is_kept_alive_unless_closed(request_headers, response_headers, connections):
+    with keep_alive_server(BIG_BODY, response_headers) as accepted, gevent.Timeout(5):
+        connection = HTTPConnection(*LISTENER)
+        for _ in range(2):
+            connection.request("GET", "/", headers=request_headers)
+            assert connection.getresponse().read() == BIG_BODY
+        connection.close()
+    assert len(accepted) == connections
+
+
+def test_urllib_reads_the_body_after_closing_the_connection():
+    """urllib's do_open() sends "Connection: close" and closes the socket of
+    the connection right after getresponse(), the response keeps reading."""
+    with keep_alive_server(BIG_BODY) as accepted, gevent.Timeout(5), patched():
+        for _ in range(2):
+            assert urllib.request.urlopen(LISTENER_URL).read() == BIG_BODY
+    assert len(accepted) == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "reason"),
+    [(b"200 OK", 200, "OK"), (b"404 Not Found", 404, "Not Found")],
+    ids=["ok", "not-found"],
+)
+def test_urllib_response_has_the_reason_and_the_headers(status, code, reason):
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(
+            b"HTTP/1.1 %s\r\nContent-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Length: 2\r\nConnection: close\r\n\r\nok" % status
+        )
+        sock.close()
+
+    with server(handler), gevent.Timeout(5), patched():
+        try:
+            response = urllib.request.urlopen(LISTENER_URL)
+        except urllib.error.HTTPError as error:
+            response = error
+        # urllib replaces msg with the reason phrase
+        assert (response.code, response.reason, response.msg) == (code, reason, reason)
+        assert response.headers["Content-Type"] == "text/plain; charset=utf-8"
+        assert response.info()["Content-Type"] == "text/plain; charset=utf-8"
+        assert response.read() == b"ok"
 
 
 def test_patched():

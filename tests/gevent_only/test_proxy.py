@@ -1,6 +1,11 @@
-import gevent.ssl
+import http.client
 
-from tests.common import server
+import gevent
+import gevent.ssl
+import pytest
+
+from geventhttpclient import httplib
+from tests.common import LISTENER, server
 from tests.test_proxy import EXPECTED_AUTH, TARGET_HOST, proxy_client, read_request
 from tests.test_ssl import CERT, KEY
 
@@ -12,15 +17,21 @@ TLS_SERVER_OPTIONS = {
 }
 
 
-def tls_proxy_handler(expect_auth=True):
-    """Answer the CONNECT request, then serve HTTP inside the TLS tunnel."""
+def tls_proxy_handler(expect_auth=True, connect_lines=None):
+    """Answer the CONNECT request, then serve HTTP inside the TLS tunnel.
+
+    The CONNECT request line has to name HTTP/1.1, unless a connect_lines list
+    is given, which collects the lines for the test to compare.
+    """
 
     def handler(sock, addr):
         request = read_request(sock)
         header = request.split(b"\r\n\r\n", 1)[0].lower()
-        assert header.split(b"\r\n", 1)[0] == (
-            b"connect " + TARGET_HOST.encode() + b":443 http/1.1"
-        )
+        connect_line = header.split(b"\r\n", 1)[0]
+        if connect_lines is None:
+            assert connect_line == b"connect " + TARGET_HOST.encode() + b":443 http/1.1"
+        else:
+            connect_lines.append(connect_line)
         auth_lines = [
             line for line in header.split(b"\r\n") if line.startswith(b"proxy-authorization:")
         ]
@@ -73,3 +84,28 @@ def test_https_via_proxy_without_auth():
         response = client.get("/path")
         assert response.status_code == 200
         assert response.read() == b"hello"
+
+
+@pytest.mark.parametrize(
+    ("expect_auth", "tunnel_headers"),
+    [(True, {"Proxy-Authorization": EXPECTED_AUTH.decode()}), (False, None)],
+    ids=["with-auth", "without-auth"],
+)
+def test_httplib_https_via_proxy(expect_auth, tunnel_headers):
+    """The shim sends the CONNECT request of the running http.client, which
+    names HTTP/1.0 before Python 3.12."""
+    context = gevent.ssl.SSLContext(gevent.ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=CERT)
+    context.check_hostname = False
+    connect_lines = []
+    with server(tls_proxy_handler(expect_auth, connect_lines)), gevent.Timeout(5):
+        for connection_class in (http.client.HTTPSConnection, httplib.HTTPSConnection):
+            connection = connection_class(*LISTENER, context=context)
+            connection.set_tunnel(TARGET_HOST, 443, headers=tunnel_headers)
+            connection.request("GET", "/path")
+            response = connection.getresponse()
+            assert response.status == 200
+            assert response.read() == b"hello"
+    stock_line, shim_line = connect_lines
+    assert stock_line.startswith(b"connect " + TARGET_HOST.encode() + b":443 http/1.")
+    assert shim_line == stock_line

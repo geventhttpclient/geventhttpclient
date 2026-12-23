@@ -15,6 +15,8 @@ import gevent.ssl
 from geventhttpclient import connectionpool, header, response
 
 _UNKNOWN = getattr(http.client, "_UNKNOWN", "UNKNOWN")
+# taken before patch() replaces it with ours
+_HTTP_CLIENT_RESPONSE = http.client.HTTPResponse
 # the sentinel http.client uses for "inherit the global default timeout"
 _GLOBAL_DEFAULT_TIMEOUT: Any = getattr(socket, "_GLOBAL_DEFAULT_TIMEOUT", None)
 
@@ -38,9 +40,18 @@ class HTTPLibHeaders(header.Headers):
         return list(super().items())
 
 
+class RemoteDisconnected(response.HTTPConnectionClosed, http.client.RemoteDisconnected):
+    """The server closed the connection before it sent a response.
+
+    http.client raises RemoteDisconnected here, and httplib2 retries a request
+    on it when an idle keep-alive connection went stale.
+    """
+
+
 class HTTPResponse(response.HTTPSocketResponse):
     # declared (annotation only) to break the getter/setter inference cycle
-    _msg: HTTPLibHeaders
+    _msg: HTTPLibHeaders | str
+    _headers: HTTPLibHeaders
 
     def __init__(
         self,
@@ -51,7 +62,11 @@ class HTTPResponse(response.HTTPSocketResponse):
         **kw: Any,
     ) -> None:
         method = "GET" if method is None else method.upper()
-        super().__init__(sock, method=method, **kw)
+        try:
+            super().__init__(sock, method=method, **kw)
+        except response.HTTPConnectionClosed as e:
+            # raised only before the status line, while the headers are read
+            raise RemoteDisconnected(*e.args) from e
         # urllib3's read_chunked() inspects the request method through
         # is_response_to_head(self._original_response)
         self._method = method
@@ -60,25 +75,40 @@ class HTTPResponse(response.HTTPSocketResponse):
         self.chunk_left = _UNKNOWN
 
     @property
-    def msg(self) -> HTTPLibHeaders:
+    def headers(self) -> HTTPLibHeaders:
+        """Return the header fields, what http.client keeps in an HTTPMessage."""
+        if not hasattr(self, "_headers"):
+            self._headers = HTTPLibHeaders(self._headers_index)
+        return self._headers
+
+    def info(self) -> HTTPLibHeaders:
+        return self.headers
+
+    @property
+    def msg(self) -> HTTPLibHeaders | str:
+        """Return the header fields, unless something else was assigned.
+
+        urllib's do_open() assigns the reason phrase, as on http.client's
+        response.
+        """
         if hasattr(self, "_msg"):
             return self._msg
-        self._msg = HTTPLibHeaders(self._headers_index)
-        return self._msg
+        return self.headers
 
     @msg.setter
-    def msg(self, headers: HTTPLibHeaders) -> None:
-        # required by do_open()
-        self._msg = headers
+    def msg(self, value: HTTPLibHeaders | str) -> None:
+        self._msg = value
 
     # NOTE: deliberately no `fp` attribute. urllib3's supports_chunked_reads()
     # only checks hasattr(fp, "fp") and would then read our already-dechunked
     # payload as raw chunked wire format through read_chunked(). Without it,
     # urllib3 falls back to plain read() calls, which is the contract our
-    # parser fulfills. Nothing else reads it: httplib2 never touches it, the
-    # modern urllib.request paths do not, and the only remaining consumer is
-    # the deprecated URLopener's non-2xx error body on Python 3.11-3.13,
-    # which loses that error body (it used to receive the response itself).
+    # parser fulfills. HTTPConnection._tunnel() reads the proxy response with
+    # http.client's response instead. Nothing else reads it: httplib2 never
+    # touches it, the modern urllib.request paths do not, and the only
+    # remaining consumer is the deprecated URLopener's non-2xx error body on
+    # Python 3.11-3.13, which loses that error body (it used to receive the
+    # response itself).
 
     @property
     def version(self) -> int:  # type: ignore[override]
@@ -97,17 +127,17 @@ class HTTPResponse(response.HTTPSocketResponse):
         return self.status_code
 
     @property
-    def reason(self) -> HTTPLibHeaders:
-        return self.msg
+    def reason(self) -> str:
+        return self.status_message or ""
 
-    def _read_status(self) -> tuple[int, int, HTTPLibHeaders]:
-        return (self.version, self.status_code, self.msg)
+    def _read_status(self) -> tuple[int, int, str]:
+        return (self.version, self.status_code, self.reason)
 
     def begin(self) -> None:
         pass
 
     def flush(self) -> None:
-        self._body_buffer.clear()
+        """Do nothing, a response has no write buffer to flush."""
 
     def readable(self) -> bool:
         return True
@@ -132,6 +162,39 @@ class HTTPResponse(response.HTTPSocketResponse):
         # the parameter is named amt to match http.client.HTTPResponse, our
         # python base class calls it length
         return super().read(amt)
+
+    def readline(self, limit: int | None = -1) -> bytes:  # type: ignore[override]
+        """Return the next line of the body, ending with b"\n", at most limit bytes.
+
+        Like http.client, the generic io readline() takes a size limit, where
+        our python base class takes a separator.
+        """
+        if limit is None or limit < 0:
+            return super().readline(b"\n")
+        line = bytearray()
+        while len(line) < limit and not line.endswith(b"\n"):
+            byte = self.read(1)
+            if not byte:
+                break
+            line += byte
+        return bytes(line)
+
+    def readlines(self, hint: int | None = -1) -> list[bytes]:
+        """Return the lines of the body, stopping once they exceed hint bytes."""
+        lines = []
+        size = 0
+        for line in self:
+            lines.append(line)
+            size += len(line)
+            if hint is not None and 0 < hint <= size:
+                break
+        return lines
+
+    def __next__(self) -> bytes:
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
 
     def readinto(self, b: bytearray) -> int:
         raise NotImplementedError()
@@ -181,11 +244,28 @@ class HTTPResponse(response.HTTPSocketResponse):
         return self.status_code
 
 
+def _has_close_option(field: str | bytes, values: tuple[Any, ...]) -> bool:
+    """Return whether a header field is a Connection field with the "close" option.
+
+    See RFC 9112 section 9.6.
+    """
+    name = field.decode("ascii") if isinstance(field, bytes) else field
+    if name.lower() != "connection":
+        return False
+    for value in values:
+        text = value.decode("latin-1") if isinstance(value, bytes) else str(value)
+        if any(option.strip().lower() == "close" for option in text.split(",")):
+            return True
+    return False
+
+
 class HTTPConnection(http.client.HTTPConnection):
     # HTTPResponse here is ours, not http.client's, so no shared type
     response_class: Any = HTTPResponse
     source_address: Any = None
     _hidden_socket: gevent.socket.socket | None = None
+    #: whether the request being sent carries the "close" connection option
+    _request_closes_connection = False
 
     def connect(self) -> None:
         self.sock = gevent.socket.create_connection(
@@ -193,26 +273,52 @@ class HTTPConnection(http.client.HTTPConnection):
         )
         # private stdlib attributes, not covered by the typeshed declaration
         if self._tunnel_host:  # type: ignore[attr-defined]
-            self._tunnel()  # type: ignore[attr-defined]
+            self._tunnel()
+
+    def putrequest(
+        self,
+        method: str,
+        url: str,
+        skip_host: bool = False,
+        skip_accept_encoding: bool = False,
+    ) -> None:
+        self._request_closes_connection = False
+        super().putrequest(method, url, skip_host, skip_accept_encoding)
+
+    def putheader(self, header: str | bytes, *values: Any) -> None:
+        super().putheader(header, *values)
+        if _has_close_option(header, values):
+            self._request_closes_connection = True
+
+    def _tunnel(self) -> None:
+        """Set up the CONNECT tunnel, reading the proxy response with http.client's response.
+
+        http.client's _tunnel() reads the header fields of the proxy response
+        from response.fp, which our response has not (see the NOTE on it), and
+        our parser would wait for the end of a body after the 200 response.
+        """
+        response_class = self.response_class
+        self.response_class = _HTTP_CLIENT_RESPONSE
+        try:
+            super()._tunnel()  # type: ignore[misc]
+        finally:
+            self.response_class = response_class
 
     def getresponse(self) -> HTTPResponse:  # type: ignore[override]
-        # For recent python versions urllib.request.AbstractHTTPHandler.do_open()
-        # insists on closing the socket prematurely, right after receiving a response.
-        # So in our case, right after just reading the HTTP headers, the socket gets
-        # killed. Therefore, we have two options:
-        #
-        # 1. We read everything into some buffer, before returning the response object
-        # 2. We stop do_open() from messing around with the socket
-        #
-        # As HTTPSocketResponse is not really intended to buffer big chunks of data,
-        # option two remains. Better ideas wellcome.
+        """Return the response, keeping the socket for the next request.
 
-        if not self.sock and self._hidden_socket is not None:
-            self.sock = self._hidden_socket
-        resp = super().getresponse()
-        self._hidden_socket = self.sock
-        self.sock = None
-        return resp  # type: ignore[return-value]
+        The socket stays on the connection unless the request or the response
+        closes the connection. Then it is handed over to the response, which
+        reads its body from it, like http.client hands its socket over to a
+        response that closes the connection. urllib's do_open() sends
+        "Connection: close" and closes the socket of the connection right
+        after getresponse(), before the body is read.
+        """
+        resp: HTTPResponse = super().getresponse()  # type: ignore[assignment]
+        if self._request_closes_connection or not resp.should_keep_alive():
+            self._hidden_socket = self.sock
+            self.sock = None
+        return resp
 
     def close(self) -> None:
         if not self.sock and self._hidden_socket is not None:
@@ -314,7 +420,7 @@ class HTTPSConnection(HTTPConnection):
         )
         if self._tunnel_host:  # type: ignore[attr-defined]
             self.sock = sock
-            self._tunnel()  # type: ignore[attr-defined]
+            self._tunnel()
         # through a proxy the tunnel is what the certificate has to name
         server_hostname: str = self._tunnel_host or self.host  # type: ignore[attr-defined]
         self.sock = gevent.ssl.SSLSocket(
