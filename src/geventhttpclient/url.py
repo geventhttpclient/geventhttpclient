@@ -44,7 +44,7 @@ class URL:
         scheme, netloc, path, parsed_params, query, fragment = parsed
 
         if params is not None:
-            new_params = _encode_params(params)
+            new_params = encode_params(params)
             if isinstance(new_params, bytes):
                 new_params = new_params.decode("utf-8")
             if new_params:
@@ -255,7 +255,7 @@ class URL:
         return requote_uri(self.request_uri)
 
 
-def _encode_params(data: ParamsDataType | None) -> str | bytes:
+def encode_params(data: ParamsDataType | None) -> str | bytes:
     """Encode parameters in a piece of data.
     Will successfully encode parameters when passed as a dict or a list of 2-tuples.
     """

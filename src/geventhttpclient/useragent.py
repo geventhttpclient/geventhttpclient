@@ -8,12 +8,11 @@ import ssl
 import time
 import urllib.request
 import zlib
-from collections.abc import Iterable, Iterator, Mapping, MutableMapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import timedelta
 from http.cookiejar import CookieJar
 from types import TracebackType
 from typing import IO, Any, ClassVar, Final, Literal, Never, Self, cast, overload
-from urllib.parse import urlencode
 
 import brotli
 import gevent
@@ -33,18 +32,19 @@ from geventhttpclient.header import (
     parse_content_type_charset,
 )
 from geventhttpclient.response import HTTPSocketResponse
-from geventhttpclient.url import URL, ParamsDataType, to_key_val_list
+from geventhttpclient.url import URL, ParamsDataType, encode_params, to_key_val_list
 
-# Request payloads are passed through to the client untouched, which accepts
-# mappings, strings, bytes and file like objects, depending on the content type.
-# _make_request normalises mappings and strings into bytes before the client
-# ever sees them.
+# Request payloads are form data (a mapping or a list of 2-tuples), strings,
+# bytes, file like objects or iterables of bytes. _make_request normalises form
+# data and strings into bytes before the client ever sees them.
 Payload = (
     str
     | bytes
     | bytearray
     | memoryview
-    | MutableMapping[str, Any]
+    | Mapping[str, Any]
+    | list[tuple[str, Any]]
+    | tuple[tuple[str, Any], ...]
     | IO[bytes]
     | Iterable[bytes]
     | None
@@ -936,10 +936,11 @@ def _make_request(
         headers["content-type"] = content_type
         headers["content-length"] = str(len(payload))
     elif payload:
-        if isinstance(payload, dict):
+        if isinstance(payload, (Mapping, list, tuple)):
+            # form data, like in requests: a mapping or a list of 2-tuples
             if not content_type:
                 headers["content-type"] = "application/x-www-form-urlencoded; charset=utf-8"
-            payload = urlencode(payload).encode()
+            payload = cast(str, encode_params(payload)).encode()
             headers["content-length"] = str(len(payload))
         elif not content_type and isinstance(payload, str):
             headers["content-type"] = "text/plain; charset=utf-8"
