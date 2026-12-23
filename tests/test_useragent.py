@@ -1,14 +1,17 @@
 import gzip
 import traceback
 import urllib.request
+import zlib
 from email.message import Message
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from io import BytesIO
+from io import BytesIO, StringIO
 
+import brotli
 import gevent.server
 import pytest
 
 from geventhttpclient.header import Headers
+from geventhttpclient.response import HTTPParseError
 from geventhttpclient.useragent import (
     BadStatusCode,
     CompatRequest,
@@ -587,6 +590,62 @@ def test_server_error_with_file(tmp_file):
         useragent = UserAgent()
         with pytest.raises(BadStatusCode), open(tmp_file, "rb") as body:
             useragent.urlopen(LISTENER_URL, method="POST", payload=body)
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        ([], b"\xe9t\xe9"),
+        ([("Content-Encoding", "gzip")], b"not gzip"),
+        ([("Content-Encoding", "unknown")], b"body"),
+    ],
+)
+def test_undecodable_error_body_does_not_hide_the_status(headers, body):
+    def app(env, start_response):
+        start_response("404 Not Found", headers)
+        return [body]
+
+    with wsgiserver(app), pytest.raises(BadStatusCode) as excinfo:
+        UserAgent().urlopen(LISTENER_URL)
+    assert excinfo.value.code == 404
+    assert "RESPONSE: HTTP/1.1 404" in excinfo.value.http_log
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "br"])
+def test_broken_content_encoding_never_becomes_empty_content(encoding):
+    def app(env, start_response):
+        start_response("200 OK", [("Content-Encoding", encoding)])
+        return [b"broken"]
+
+    with wsgiserver(app):
+        response = UserAgent().urlopen(LISTENER_URL, debug_stream=StringIO())
+    with pytest.raises((zlib.error, brotli.error)):
+        _ = response.content
+    # the stream is consumed, but neither that nor a second attempt turns the
+    # broken body into empty content
+    assert response.read() == b""
+    with pytest.raises((zlib.error, brotli.error)):
+        _ = response.content
+
+
+def test_debug_stream_does_not_hide_a_truncated_body():
+    def handler(sock, addr):
+        sock.recv(4096)
+        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort")
+        sock.close()
+
+    with server(handler), pytest.raises(HTTPParseError):
+        UserAgent().urlopen(LISTENER_URL, debug_stream=StringIO())
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "br"])
+def test_content_of_a_head_response_with_content_encoding(encoding):
+    def app(env, start_response):
+        start_response("200 OK", [("Content-Encoding", encoding), ("Content-Length", "20")])
+        return []
+
+    with wsgiserver(app):
+        assert UserAgent().urlopen(LISTENER_URL, method="HEAD").content == b""
 
 
 def test_cookiejar():
