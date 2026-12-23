@@ -1,10 +1,14 @@
 import socket
 import sys
+from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 
+import gevent.event
 import gevent.pywsgi
 import gevent.queue
 import gevent.server
+import gevent.socket
 
 
 def _raise_stored_exception(exception_queue):
@@ -68,27 +72,60 @@ def wsgiserver(handler):
         _raise_stored_exception(exception_queue)
 
 
-@contextmanager
-def header_echo_server():
-    """Serve requests and collect the raw request head they carried.
+@dataclass(frozen=True)
+class ReceivedRequest:
+    """A request as a test server received it.
 
-    Yields a list, one entry per request, with the request head as text.
+    ``fields`` are the header field lines in the order they came, the names
+    in their original case and the values without the whitespace around
+    them. ``body`` is the content as RFC 9112 section 6.3 frames it:
+    de-chunked for a final chunked transfer coding, as many bytes as the
+    Content-Length says, and empty without either. ``rest`` is what the
+    client sent after the end of the request: the content of a body that
+    went out without framing, or the bytes beyond the announced length.
     """
-    received: list[str] = []
 
-    def handler(sock, addr):
-        data = b""
-        while b"\r\n\r\n" not in data:
-            block = sock.recv(4096)
-            if not block:
-                break
-            data += block
-        received.append(data.decode("latin-1"))
-        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-        sock.close()
+    request_line: str
+    fields: tuple[tuple[str, str], ...]
+    body: bytes
+    rest: bytes
 
-    with server(handler):
-        yield received
+    @property
+    def headers(self) -> dict[str, str]:
+        """The fields by lowercased name, the lines of a field combined with
+        ", " (RFC 9110 section 5.3)."""
+        return _combine_fields(self.fields)
+
+    def get_field_values(self, name: str) -> list[str]:
+        """The values of all lines of the field, in order."""
+        return _get_field_values(self.fields, name)
+
+    def count_field_names(self) -> Counter[str]:
+        """How often each field name was sent, lowercased."""
+        return Counter(field.lower() for field, _ in self.fields)
+
+
+def parse_request_head(head: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """The request line and the field lines of a raw request head, see
+    ``ReceivedRequest.fields``."""
+    request_line, *lines = head.split("\r\n\r\n", 1)[0].split("\r\n")
+    fields = []
+    for line in lines:
+        name, _, value = line.partition(":")
+        fields.append((name, value.strip(" \t")))
+    return request_line, tuple(fields)
+
+
+def _get_field_values(fields: tuple[tuple[str, str], ...], name: str) -> list[str]:
+    return [value for field, value in fields if field.lower() == name.lower()]
+
+
+def _combine_fields(fields: tuple[tuple[str, str], ...]) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for name, value in fields:
+        name = name.strip().lower()
+        headers[name] = f"{headers[name]}, {value}" if name in headers else value
+    return headers
 
 
 @contextmanager
@@ -135,14 +172,110 @@ def keep_alive_server(body=b"ok", response_headers=b"", close_after_response=Fal
 
 
 def parse_request_headers(head: str) -> dict[str, str]:
-    """The headers of a raw request head, lowercased names, stripped values."""
-    headers = {}
-    for line in head.split("\r\n")[1:]:
-        if not line:
-            break
-        name, _, value = line.partition(":")
-        headers[name.strip().lower()] = value.strip()
-    return headers
+    """The headers of a raw request head, see ``ReceivedRequest.headers``."""
+    return _combine_fields(parse_request_head(head)[1])
+
+
+def _receive_request(sock) -> tuple[str, tuple[tuple[str, str], ...], bytes, bytes]:
+    """Receive one request: its request line, fields and body, and the bytes
+    received beyond its end. See ``read_request``."""
+    head, _, buffered = read_headers(sock).partition(b"\r\n\r\n")
+    request_line, fields = parse_request_head(head.decode("latin-1"))
+    if "100-continue" in _combine_fields(fields).get("expect", "").lower():
+        sock.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+
+    def receive(is_complete):
+        nonlocal buffered
+        while not is_complete(buffered):
+            block = sock.recv(4096)
+            assert block, "connection closed before the request body was complete"
+            buffered += block
+
+    codings = [
+        coding.strip().lower()
+        for value in _get_field_values(fields, "Transfer-Encoding")
+        for coding in value.split(",")
+    ]
+    lengths = _get_field_values(fields, "Content-Length")
+    body = b""
+    if codings and codings[-1] == "chunked":
+        while True:
+            receive(lambda data: b"\r\n" in data)
+            size_line, _, buffered = buffered.partition(b"\r\n")
+            size = int(size_line.split(b";")[0], 16)
+            if not size:
+                break
+            receive(lambda data, size=size: len(data) >= size + 2)
+            assert buffered[size : size + 2] == b"\r\n", "chunk data not followed by CRLF"
+            body += buffered[:size]
+            buffered = buffered[size + 2 :]
+        # the trailer section ends with an empty line
+        while True:
+            receive(lambda data: b"\r\n" in data)
+            line, _, buffered = buffered.partition(b"\r\n")
+            if not line:
+                break
+    elif lengths:
+        length = int(lengths[0])
+        receive(lambda data: len(data) >= length)
+        body, buffered = buffered[:length], buffered[length:]
+    return request_line, fields, body, buffered
+
+
+def read_request(sock) -> ReceivedRequest:
+    """Read one request with its body, framed as RFC 9112 section 6.3 says.
+
+    Like a server, it answers ``Expect: 100-continue`` with an interim
+    ``100 Continue`` before it reads the body. ``rest`` holds the bytes that
+    were received beyond the end of the request.
+    """
+    return ReceivedRequest(*_receive_request(sock))
+
+
+@contextmanager
+def header_echo_server():
+    """Serve requests, one per connection, and collect them.
+
+    Yields a list with a ``ReceivedRequest`` per request. Each is answered
+    with an empty ``200 OK`` and ``Connection: close``; whatever the client
+    sends after the request until it closes the connection goes to ``rest``.
+    Leaving the context waits until every connection is done, so an empty
+    list means that no request reached the server.
+    """
+    received: list[ReceivedRequest] = []
+    connections_done: list[gevent.event.Event] = []
+    empty_connection_seen = gevent.event.Event()
+
+    def handler(sock, addr):
+        done = gevent.event.Event()
+        connections_done.append(done)
+        try:
+            if not sock.recv(1, socket.MSG_PEEK):
+                # a connection without a request, like the last one below
+                empty_connection_seen.set()
+                return
+            request_line, fields, body, rest = _receive_request(sock)
+            sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            # bounded, for a client which does not close the connection
+            sock.settimeout(1)
+            try:
+                while block := sock.recv(4096):
+                    rest += block
+            except TimeoutError:
+                pass
+            sock.close()
+            received.append(ReceivedRequest(request_line, fields, body, rest))
+        finally:
+            done.set()
+
+    with server(handler):
+        yield received
+        # the server accepts connections in order: once the handler of this
+        # last connection ran, the handlers of all earlier ones have started
+        gevent.socket.create_connection(LISTENER).close()
+        empty_connection_seen.wait(timeout=2)
+        for done in connections_done:
+            done.wait(timeout=2)
 
 
 def check_upload(body, headers=None, length=None, method="POST"):
