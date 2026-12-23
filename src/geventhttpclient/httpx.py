@@ -509,52 +509,48 @@ class Client(Session):
 
 
 # ---------------------------------------------------------------------------
-# Top-level API, mirroring httpx.get & friends with a lazily shared client
+# Top-level API, mirroring httpx.get & friends
 # ---------------------------------------------------------------------------
-
-_client: Client | None = None
-
-
-def _get_client() -> Client:
-    global _client
-    if _client is None:
-        _client = Client(follow_redirects=True)
-    return _client
 
 
 def request(method: str, url: str, **kw: Any) -> Response:
-    return _get_client().request(method, url, **kw)
+    """Send a request with a client of its own, like httpx: nothing, cookies
+    included, is shared with other calls."""
+    with Client(follow_redirects=True) as client:
+        return client.request(method, url, **kw)
 
 
 def get(url: str, **kw: Any) -> Response:
-    return cast(Response, _get_client().get(url, **kw))
+    return request("GET", url, **kw)
 
 
 def post(url: str, **kw: Any) -> Response:
-    return cast(Response, _get_client().post(url, **kw))
+    return request("POST", url, **kw)
 
 
 def put(url: str, **kw: Any) -> Response:
-    return cast(Response, _get_client().put(url, **kw))
+    return request("PUT", url, **kw)
 
 
 def patch(url: str, **kw: Any) -> Response:
-    return cast(Response, _get_client().patch(url, **kw))
+    return request("PATCH", url, **kw)
 
 
 def delete(url: str, **kw: Any) -> Response:
-    return cast(Response, _get_client().delete(url, **kw))
+    return request("DELETE", url, **kw)
 
 
 def head(url: str, **kw: Any) -> Response:
-    return cast(Response, _get_client().head(url, **kw))
+    return request("HEAD", url, **kw)
 
 
 def options(url: str, **kw: Any) -> Response:
-    return cast(Response, _get_client().options(url, **kw))
+    return request("OPTIONS", url, **kw)
 
 
 @contextmanager
 def stream(method: str, url: str, **kw: Any) -> Iterator[Response]:
-    with _get_client().stream(method, url, **kw) as response:
+    """Stream a response with a client of its own, closed together with the
+    response when the context exits."""
+    with Client(follow_redirects=True) as client, client.stream(method, url, **kw) as response:
         yield response
