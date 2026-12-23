@@ -1,6 +1,7 @@
 """Tests for the httpx-compatible interface in geventhttpclient.httpx."""
 
 import base64
+import enum
 import gzip
 import inspect
 import ssl
@@ -678,30 +679,75 @@ def test_signature_matches_httpx(name):
     assert _describe_parameters(httpx, name) == _describe_parameters(httpx_library, name)
 
 
+# the names of httpx that geventhttpclient.httpx deliberately does not
+# provide, with the reason
+_MISSING_NAMES = {
+    "__description__": "describes the httpx package",
+    "__title__": "describes the httpx package",
+    "__version__": "the version of the httpx package",
+    "AsyncClient": "concurrency comes from gevent, there is no asyncio API",
+    "AsyncBaseTransport": "concurrency comes from gevent, there is no asyncio API",
+    "AsyncByteStream": "concurrency comes from gevent, there is no asyncio API",
+    "AsyncHTTPTransport": "concurrency comes from gevent, there is no asyncio API",
+    "ASGITransport": "concurrency comes from gevent, there is no asyncio API",
+    "BaseTransport": "the engine is the only transport",
+    "HTTPTransport": "the engine is the only transport",
+    "MockTransport": "the engine is the only transport",
+    "WSGITransport": "the engine is the only transport",
+    "ByteStream": "the body stream of a transport",
+    "SyncByteStream": "the body stream of a transport",
+    "Auth": "auth is an Authorization header from BasicAuth or a pair, no auth flow",
+    "DigestAuth": "auth is an Authorization header from BasicAuth or a pair, no auth flow",
+    "FunctionAuth": "auth is an Authorization header from BasicAuth or a pair, no auth flow",
+    "NetRCAuth": "auth is an Authorization header from BasicAuth or a pair, no auth flow",
+    "Cookies": "cookies are kept in an http.cookiejar.CookieJar, Response.cookies is one",
+    "CookieConflict": "raised by Cookies only",
+    "Headers": "Response.headers are the Headers of the engine, a repeated field is a list",
+    "URL": "Response.url is a str",
+    "QueryParams": "params are a mapping, a str or a sequence of pairs",
+    "Request": "Client.request builds and sends a request; Response.request is a CompatRequest",
+    "RequestNotRead": "raised by Request only",
+    "Limits": "the engine limits the connections per host, with its concurrency option",
+    "Proxy": "a proxy is given as an http URL",
+    "create_ssl_context": "TLS is configured with verify or the ssl_options of the engine",
+    "main": "the command line client of httpx",
+}
+
+
+def _get_kind(value):
+    """Return what kind of name value is."""
+    if isinstance(value, type):
+        for kind in (BaseException, enum.Enum):
+            if issubclass(value, kind):
+                return kind.__name__
+        return "class"
+    if inspect.isfunction(value):
+        return "function"
+    return type(value).__name__
+
+
+def test_names_match_httpx():
+    """Every name of httpx is provided or deliberately missing; a missing
+    name is not there at all."""
+    assert sorted(httpx.__all__) == sorted(set(httpx_library.__all__) - set(_MISSING_NAMES))
+    assert [name for name in _MISSING_NAMES if hasattr(httpx, name)] == []
+
+
+@pytest.mark.parametrize("name", httpx.__all__)
+def test_names_are_of_the_kind_of_httpx(name):
+    assert _get_kind(getattr(httpx, name)) == _get_kind(getattr(httpx_library, name))
+
+
+def test_codes_match_httpx():
+    assert [(code.name, code.value, code.phrase, str(code)) for code in httpx.codes] == [
+        (code.name, code.value, code.phrase, str(code)) for code in httpx_library.codes
+    ]
+    assert httpx.codes.not_found == httpx_library.codes.not_found == 404
+    assert httpx.codes.get_reason_phrase(999) == httpx_library.codes.get_reason_phrase(999) == ""
+
+
 _MIRRORED_EXCEPTIONS = [
-    "HTTPError",
-    "RequestError",
-    "HTTPStatusError",
-    "TransportError",
-    "NetworkError",
-    "ConnectError",
-    "ReadError",
-    "WriteError",
-    "ProtocolError",
-    "LocalProtocolError",
-    "RemoteProtocolError",
-    "ProxyError",
-    "UnsupportedProtocol",
-    "TimeoutException",
-    "ConnectTimeout",
-    "ReadTimeout",
-    "WriteTimeout",
-    "PoolTimeout",
-    "TooManyRedirects",
-    "DecodingError",
-    "InvalidURL",
-    "StreamError",
-    "StreamConsumed",
+    name for name in httpx.__all__ if _get_kind(getattr(httpx, name)) == "BaseException"
 ]
 
 

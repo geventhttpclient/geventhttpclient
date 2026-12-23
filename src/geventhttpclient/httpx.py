@@ -1,13 +1,12 @@
-"""An httpx-compatible interface on top of the geventhttpclient engine.
+"""The httpx module on top of the geventhttpclient engine.
 
-Drop-in surface for code written against httpx's synchronous ``Client``:
-same constructor parameters (session-level), same request parameters, the
-same ``Response`` helpers and exception names. Concurrency comes from
-gevent, not from asyncio; there is no HTTP/2 and no transport mounting.
-
-Not every httpx feature has an equivalent here. Per-request ``auth``,
-``cookies`` and ``timeout`` are session-level settings (configure the
-``Client``), and ``build_request``/``send`` are not implemented.
+``from geventhttpclient import httpx`` gives the names of ``import httpx``
+that the engine can support, with the signatures and the behaviour of
+httpx: the module functions, ``Client``, ``Response``, ``codes``,
+``Timeout``, ``BasicAuth`` and the exceptions. Concurrency comes from
+gevent, not from asyncio. The names the engine cannot support, like
+``AsyncClient``, the transports or ``URL``, are not there; the README lists
+them with the other differences.
 """
 
 from __future__ import annotations
@@ -18,8 +17,9 @@ import socket
 import ssl
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from enum import IntEnum
 from http.cookiejar import Cookie, CookieJar
-from typing import Any, NoReturn, Union, cast
+from typing import Any, NoReturn, Self, Union, cast
 from urllib.parse import unquote, urljoin
 
 import gevent.ssl
@@ -28,12 +28,15 @@ from geventhttpclient import errors
 from geventhttpclient.auth import AuthValue, BasicAuth, resolve_auth
 from geventhttpclient.header import HeadersDataType, copy_headers
 from geventhttpclient.requests import RequestsResponse, Session
-from geventhttpclient.url import URL, ParamsDataType
+from geventhttpclient.url import URL as _URL
+from geventhttpclient.url import ParamsDataType
 from geventhttpclient.useragent import CompatRequest, FilesInput, Payload
 
 __all__ = [
+    "USE_CLIENT_DEFAULT",
     "BasicAuth",
     "Client",
+    "CloseError",
     "ConnectError",
     "ConnectTimeout",
     "DecodingError",
@@ -50,14 +53,18 @@ __all__ = [
     "RemoteProtocolError",
     "RequestError",
     "Response",
+    "ResponseNotRead",
+    "StreamClosed",
     "StreamConsumed",
     "StreamError",
+    "Timeout",
     "TimeoutException",
     "TooManyRedirects",
     "TransportError",
     "UnsupportedProtocol",
     "WriteError",
     "WriteTimeout",
+    "codes",
     "delete",
     "get",
     "head",
@@ -142,6 +149,11 @@ class WriteError(NetworkError):
     """The connection broke while sending the request."""
 
 
+class CloseError(NetworkError):
+    """Closing the connection failed. Not raised: the engine ignores the
+    errors of closing a connection."""
+
+
 class ProtocolError(TransportError):
     """A side of the connection violated HTTP."""
 
@@ -208,6 +220,16 @@ class InvalidURL(errors.InvalidURL):
 
 class StreamError(RuntimeError):
     """A response body was used in a way that its stream does not allow."""
+
+
+class StreamClosed(StreamError):
+    """The body was read after the response was closed. Not raised: the
+    engine reads what is left of the body."""
+
+
+class ResponseNotRead(StreamError):
+    """The body of a streamed response was accessed before it was read. Not
+    raised: ``.content`` reads the body."""
 
 
 class StreamConsumed(StreamError, errors.StreamConsumedError):
@@ -304,6 +326,135 @@ def _raise_translated(
 
 
 # ---------------------------------------------------------------------------
+# Status codes
+# ---------------------------------------------------------------------------
+
+
+class codes(IntEnum):
+    """The HTTP status codes with their reason phrases, those of httpx.codes,
+    which also has each name in lower case."""
+
+    phrase: str
+
+    def __new__(cls, value: int, phrase: str = "") -> Self:
+        member = int.__new__(cls, value)
+        member._value_ = value
+        member.phrase = phrase
+        return member
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    @classmethod
+    def get_reason_phrase(cls, value: int) -> str:
+        """Return the reason phrase of the status code value, or ""."""
+        try:
+            return cls(value).phrase
+        except ValueError:
+            return ""
+
+    @classmethod
+    def is_informational(cls, value: int) -> bool:
+        return 100 <= value <= 199
+
+    @classmethod
+    def is_success(cls, value: int) -> bool:
+        return 200 <= value <= 299
+
+    @classmethod
+    def is_redirect(cls, value: int) -> bool:
+        return 300 <= value <= 399
+
+    @classmethod
+    def is_client_error(cls, value: int) -> bool:
+        return 400 <= value <= 499
+
+    @classmethod
+    def is_server_error(cls, value: int) -> bool:
+        return 500 <= value <= 599
+
+    @classmethod
+    def is_error(cls, value: int) -> bool:
+        return 400 <= value <= 599
+
+    # informational
+    CONTINUE = 100, "Continue"
+    SWITCHING_PROTOCOLS = 101, "Switching Protocols"
+    PROCESSING = 102, "Processing"
+    EARLY_HINTS = 103, "Early Hints"
+
+    # success
+    OK = 200, "OK"
+    CREATED = 201, "Created"
+    ACCEPTED = 202, "Accepted"
+    NON_AUTHORITATIVE_INFORMATION = 203, "Non-Authoritative Information"
+    NO_CONTENT = 204, "No Content"
+    RESET_CONTENT = 205, "Reset Content"
+    PARTIAL_CONTENT = 206, "Partial Content"
+    MULTI_STATUS = 207, "Multi-Status"
+    ALREADY_REPORTED = 208, "Already Reported"
+    IM_USED = 226, "IM Used"
+
+    # redirection
+    MULTIPLE_CHOICES = 300, "Multiple Choices"
+    MOVED_PERMANENTLY = 301, "Moved Permanently"
+    FOUND = 302, "Found"
+    SEE_OTHER = 303, "See Other"
+    NOT_MODIFIED = 304, "Not Modified"
+    USE_PROXY = 305, "Use Proxy"
+    TEMPORARY_REDIRECT = 307, "Temporary Redirect"
+    PERMANENT_REDIRECT = 308, "Permanent Redirect"
+
+    # client error
+    BAD_REQUEST = 400, "Bad Request"
+    UNAUTHORIZED = 401, "Unauthorized"
+    PAYMENT_REQUIRED = 402, "Payment Required"
+    FORBIDDEN = 403, "Forbidden"
+    NOT_FOUND = 404, "Not Found"
+    METHOD_NOT_ALLOWED = 405, "Method Not Allowed"
+    NOT_ACCEPTABLE = 406, "Not Acceptable"
+    PROXY_AUTHENTICATION_REQUIRED = 407, "Proxy Authentication Required"
+    REQUEST_TIMEOUT = 408, "Request Timeout"
+    CONFLICT = 409, "Conflict"
+    GONE = 410, "Gone"
+    LENGTH_REQUIRED = 411, "Length Required"
+    PRECONDITION_FAILED = 412, "Precondition Failed"
+    REQUEST_ENTITY_TOO_LARGE = 413, "Request Entity Too Large"
+    REQUEST_URI_TOO_LONG = 414, "Request-URI Too Long"
+    UNSUPPORTED_MEDIA_TYPE = 415, "Unsupported Media Type"
+    REQUESTED_RANGE_NOT_SATISFIABLE = 416, "Requested Range Not Satisfiable"
+    EXPECTATION_FAILED = 417, "Expectation Failed"
+    IM_A_TEAPOT = 418, "I'm a teapot"
+    MISDIRECTED_REQUEST = 421, "Misdirected Request"
+    UNPROCESSABLE_ENTITY = 422, "Unprocessable Entity"
+    LOCKED = 423, "Locked"
+    FAILED_DEPENDENCY = 424, "Failed Dependency"
+    TOO_EARLY = 425, "Too Early"
+    UPGRADE_REQUIRED = 426, "Upgrade Required"
+    PRECONDITION_REQUIRED = 428, "Precondition Required"
+    TOO_MANY_REQUESTS = 429, "Too Many Requests"
+    REQUEST_HEADER_FIELDS_TOO_LARGE = 431, "Request Header Fields Too Large"
+    UNAVAILABLE_FOR_LEGAL_REASONS = 451, "Unavailable For Legal Reasons"
+
+    # server errors
+    INTERNAL_SERVER_ERROR = 500, "Internal Server Error"
+    NOT_IMPLEMENTED = 501, "Not Implemented"
+    BAD_GATEWAY = 502, "Bad Gateway"
+    SERVICE_UNAVAILABLE = 503, "Service Unavailable"
+    GATEWAY_TIMEOUT = 504, "Gateway Timeout"
+    HTTP_VERSION_NOT_SUPPORTED = 505, "HTTP Version Not Supported"
+    VARIANT_ALSO_NEGOTIATES = 506, "Variant Also Negotiates"
+    INSUFFICIENT_STORAGE = 507, "Insufficient Storage"
+    LOOP_DETECTED = 508, "Loop Detected"
+    NOT_EXTENDED = 510, "Not Extended"
+    NETWORK_AUTHENTICATION_REQUIRED = 511, "Network Authentication Required"
+
+
+for _code in codes:
+    setattr(codes, _code.name.lower(), int(_code))
+
+
+# ---------------------------------------------------------------------------
 # Response
 # ---------------------------------------------------------------------------
 
@@ -331,17 +482,17 @@ class Response(RequestsResponse):
 
     @property
     def is_informational(self) -> bool:
-        return 100 <= self.status_code < 200
+        return codes.is_informational(self.status_code)
 
     @property
     def is_success(self) -> bool:
-        return 200 <= self.status_code < 300
+        return codes.is_success(self.status_code)
 
     @property
     def is_redirect(self) -> bool:
         """True for every 3xx status, like httpx; has_redirect_location tells
         whether the response can be followed."""
-        return 300 <= self.status_code < 400
+        return codes.is_redirect(self.status_code)
 
     @property
     def has_redirect_location(self) -> bool:
@@ -350,15 +501,15 @@ class Response(RequestsResponse):
 
     @property
     def is_client_error(self) -> bool:
-        return 400 <= self.status_code < 500
+        return codes.is_client_error(self.status_code)
 
     @property
     def is_server_error(self) -> bool:
-        return 500 <= self.status_code < 600
+        return codes.is_server_error(self.status_code)
 
     @property
     def is_error(self) -> bool:
-        return self.is_client_error or self.is_server_error
+        return codes.is_error(self.status_code)
 
     @property
     def charset_encoding(self) -> str | None:
@@ -634,7 +785,7 @@ def _get_proxy_options(proxy: str | None) -> dict[str, Any]:
     HTTP to the proxy and tunnels https requests with CONNECT."""
     if proxy is None:
         return {}
-    proxy_url = URL(proxy)
+    proxy_url = _URL(proxy)
     if proxy_url.scheme != "http":
         raise NotImplementedError(f"only an http proxy is supported, not {proxy!r}")
     return {
@@ -710,7 +861,7 @@ class Client(Session):
         }
         super().__init__(headers=headers, max_redirects=max_redirects, **kw)
 
-    def _resolve_url(self, url: str | URL) -> str:
+    def _resolve_url(self, url: str | _URL) -> str:
         resolved = str(url)
         if self.base_url and not resolved.lower().startswith(("http://", "https://", "//")):
             resolved = urljoin(self.base_url + "/", resolved.lstrip("/"))
@@ -735,7 +886,7 @@ class Client(Session):
     def request(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
         method: str,
-        url: str | URL,
+        url: str | _URL,
         *,
         content: Payload = None,
         data: Payload = None,
@@ -775,7 +926,7 @@ class Client(Session):
     def stream(
         self,
         method: str,
-        url: str | URL,
+        url: str | _URL,
         *,
         content: Payload = None,
         data: Payload = None,
@@ -812,7 +963,7 @@ class Client(Session):
     def _send(
         self,
         method: str,
-        url: str | URL,
+        url: str | _URL,
         *,
         content: Payload = None,
         data: Payload = None,
@@ -881,7 +1032,7 @@ class Client(Session):
 
     def get(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
-        url: str | URL,
+        url: str | _URL,
         *,
         params: ParamsDataType | None = None,
         headers: HeadersDataType | None = None,
@@ -903,7 +1054,7 @@ class Client(Session):
 
     def options(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
-        url: str | URL,
+        url: str | _URL,
         *,
         params: ParamsDataType | None = None,
         headers: HeadersDataType | None = None,
@@ -925,7 +1076,7 @@ class Client(Session):
 
     def head(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
-        url: str | URL,
+        url: str | _URL,
         *,
         params: ParamsDataType | None = None,
         headers: HeadersDataType | None = None,
@@ -947,7 +1098,7 @@ class Client(Session):
 
     def post(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
-        url: str | URL,
+        url: str | _URL,
         *,
         content: Payload = None,
         data: Payload = None,
@@ -977,7 +1128,7 @@ class Client(Session):
 
     def put(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
-        url: str | URL,
+        url: str | _URL,
         *,
         content: Payload = None,
         data: Payload = None,
@@ -1007,7 +1158,7 @@ class Client(Session):
 
     def patch(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
-        url: str | URL,
+        url: str | _URL,
         *,
         content: Payload = None,
         data: Payload = None,
@@ -1037,7 +1188,7 @@ class Client(Session):
 
     def delete(  # type: ignore[override]  # httpx takes keyword-only arguments
         self,
-        url: str | URL,
+        url: str | _URL,
         *,
         params: ParamsDataType | None = None,
         headers: HeadersDataType | None = None,
@@ -1073,7 +1224,7 @@ class Client(Session):
 
 def request(
     method: str,
-    url: str | URL,
+    url: str | _URL,
     *,
     params: ParamsDataType | None = None,
     content: Payload = None,
@@ -1115,7 +1266,7 @@ def request(
 
 
 def get(
-    url: str | URL,
+    url: str | _URL,
     *,
     params: ParamsDataType | None = None,
     headers: HeadersDataType | None = None,
@@ -1143,7 +1294,7 @@ def get(
 
 
 def options(
-    url: str | URL,
+    url: str | _URL,
     *,
     params: ParamsDataType | None = None,
     headers: HeadersDataType | None = None,
@@ -1171,7 +1322,7 @@ def options(
 
 
 def head(
-    url: str | URL,
+    url: str | _URL,
     *,
     params: ParamsDataType | None = None,
     headers: HeadersDataType | None = None,
@@ -1199,7 +1350,7 @@ def head(
 
 
 def post(
-    url: str | URL,
+    url: str | _URL,
     *,
     content: Payload = None,
     data: Payload = None,
@@ -1235,7 +1386,7 @@ def post(
 
 
 def put(
-    url: str | URL,
+    url: str | _URL,
     *,
     content: Payload = None,
     data: Payload = None,
@@ -1271,7 +1422,7 @@ def put(
 
 
 def patch(
-    url: str | URL,
+    url: str | _URL,
     *,
     content: Payload = None,
     data: Payload = None,
@@ -1307,7 +1458,7 @@ def patch(
 
 
 def delete(
-    url: str | URL,
+    url: str | _URL,
     *,
     params: ParamsDataType | None = None,
     headers: HeadersDataType | None = None,
@@ -1337,7 +1488,7 @@ def delete(
 @contextmanager
 def stream(
     method: str,
-    url: str | URL,
+    url: str | _URL,
     *,
     params: ParamsDataType | None = None,
     content: Payload = None,

@@ -80,7 +80,7 @@ client.close()
 | You currently use...                | Switch to                                                         | Effort                      |
 |-------------------------------------|-------------------------------------------------------------------|-----------------------------|
 | `requests`                          | [`import geventhttpclient as requests`](#requests-compatible)     | change one import           |
-| `httpx.Client`                      | [`from geventhttpclient import httpx`](#httpx-compatible)         | change one import           |
+| `httpx`                             | [`from geventhttpclient import httpx`](#httpx-compatible)         | change one import           |
 | `http.client`                       | [`geventhttpclient.httplib`](#httpclient--httplib)                | change one import           |
 | `httplib2`, `urllib.request`        | [`geventhttpclient.httplib.patch()`](#httplib2-and-urllib-monkey-patching) | one line, before the import |
 | Nothing yet / maximum control       | [`HTTPClient`](#low-level-httpclient)                             | native API                  |
@@ -140,7 +140,11 @@ The deliberate differences:
 
 ### httpx-compatible
 
-Same engine and gevent concurrency, with lower HTTP parsing overhead than the `httpx` default.
+`from geventhttpclient import httpx` stands in for `import httpx`: the module functions (`request`,
+`get`, `post`, ..., `stream`), `Client`, `Response`, `codes`, `Timeout`, `BasicAuth`,
+`USE_CLIENT_DEFAULT` and the exceptions of `httpx`, with the signatures, defaults and behaviour of
+`httpx`. Same engine and gevent concurrency, with lower HTTP parsing overhead than the `httpx`
+default.
 
 ```python
 from geventhttpclient import httpx
@@ -152,23 +156,41 @@ with httpx.Client() as client:
         ...
 ```
 
-Limitations: per-request options are not plumbed through (the engine is configured at session
-level); HTTP/2 and mounts are out of scope.
+Like in `httpx`, a client follows no redirects by default and at most 20, has a timeout of 5
+seconds, sends a request only once, and `request()` reads the body while `stream()` leaves it to
+the caller. A header whose value is `None` raises a `TypeError`.
 
-A header whose value is `None` raises a `TypeError`, like in `httpx`.
+Deliberate differences, as the engine cannot support them:
+
+- Not provided: `AsyncClient` and the other async names, the transports, `Auth`, `DigestAuth`,
+  `FunctionAuth`, `NetRCAuth`, `Cookies`, `Headers`, `URL`, `QueryParams`, `Request`, `Limits`,
+  `Proxy`, `create_ssl_context` and `main`. `Client` takes no `cert`, `http1`, `http2`, `mounts`,
+  `transport`, `limits`, `event_hooks` or `default_encoding` and has no `build_request` and `send`;
+  a request takes no `extensions`. Other keyword arguments of `Client` are options of the engine.
+- `Response.url` is a `str`, `Response.headers` the `Headers` of the engine (a repeated field is a
+  list), `Response.cookies` a `CookieJar`, `Response.request` the request of the engine, and
+  `elapsed` the time until the response head.
+- Per-request `cookies` and `timeout` raise `NotImplementedError`; configure them on the client. An
+  `Authorization` header wins over `auth`.
+- A timeout applies `connect` and `read`, which bounds sending too; `write` and `pool` are not
+  applied separately. `verify` takes `True`, `False` or a CA file; an `SSLContext` raises
+  `NotImplementedError`. `proxy` takes an `http://` URL. `trust_env` is accepted, but the
+  environment is not read.
 
 Errors are raised as the exceptions of `httpx`, from `geventhttpclient.httpx`, with the same names
 and bases: `HTTPError`, `RequestError`, `TransportError`, `NetworkError` (`ConnectError`,
-`ReadError`, `WriteError`), `ProtocolError` (`LocalProtocolError`, `RemoteProtocolError`),
-`ProxyError`, `UnsupportedProtocol`, `TimeoutException` (`ConnectTimeout`, `ReadTimeout`,
-`WriteTimeout`, `PoolTimeout`), `TooManyRedirects`, `DecodingError`, `HTTPStatusError`, `InvalidURL`
-(no `HTTPError`, like in `httpx`), `StreamError` and `StreamConsumed`. The error of the engine is
-the `__cause__`. Like in `httpx`, a URL without a scheme or with one other than `http` and `https`,
-also in a redirect, raises `UnsupportedProtocol`, and a URL that cannot be parsed `InvalidURL`. A
-failed TLS handshake raises `ConnectError`, a malformed or cut off response `RemoteProtocolError`,
-a request that the server does not read in time `WriteTimeout`.
-The body accesses, `read()`, `.content`, `.text`, `.json()` and the iterators, raise these
-exceptions too: a timeout `ReadTimeout`, a broken connection `ReadError`.
+`ReadError`, `WriteError`, `CloseError`), `ProtocolError` (`LocalProtocolError`,
+`RemoteProtocolError`), `ProxyError`, `UnsupportedProtocol`, `TimeoutException` (`ConnectTimeout`,
+`ReadTimeout`, `WriteTimeout`, `PoolTimeout`), `TooManyRedirects`, `DecodingError`,
+`HTTPStatusError`, `InvalidURL` (no `HTTPError`, like in `httpx`), `StreamError` (`StreamConsumed`,
+`StreamClosed`, `ResponseNotRead`). The error of the engine is the `__cause__`. Like in `httpx`, a
+URL without a scheme or with one other than `http` and `https`, also in a redirect, raises
+`UnsupportedProtocol`, and a URL that cannot be parsed `InvalidURL`. A failed TLS handshake raises
+`ConnectError`, a malformed or cut off response `RemoteProtocolError`, a request that the server
+does not read in time `WriteTimeout`. The body accesses, `read()`, `.content`, `.text`, `.json()`
+and the iterators, raise these exceptions too: a timeout `ReadTimeout`, a broken connection
+`ReadError`. `LocalProtocolError`, `PoolTimeout`, `CloseError`, `StreamClosed` and
+`ResponseNotRead` are not raised.
 
 ### http.client / httplib
 
