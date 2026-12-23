@@ -714,7 +714,7 @@ class HTTPClient:
 
 
 class HTTPClientPool:
-    """Factory for maintaining a bunch of clients, one per host:port.
+    """Factory for maintaining a bunch of clients, one per scheme, host and port.
 
     A client is created on first use and stays until :meth:`close`, which is the
     only way to hand clients back; nothing expires on its own, so the pool grows
@@ -722,13 +722,13 @@ class HTTPClientPool:
     """
 
     def __init__(self, **kw: Any) -> None:
-        self.clients: dict[tuple[str, int | None], HTTPClient] = {}
+        self.clients: dict[tuple[str, str, int | None], HTTPClient] = {}
         self.client_args = kw
 
     def get_client(self, url: str | URL) -> HTTPClient:
         if not isinstance(url, URL):
             url = URL(url)
-        client_key = url.host, url.port
+        client_key = url.scheme, url.host, url.port
         try:
             return self.clients[client_key]
         except KeyError:

@@ -16,6 +16,7 @@ from geventhttpclient.client import (
     IDEMPOTENT_METHODS,
     METHOD_GET,
     HTTPClient,
+    HTTPClientPool,
     _rewind_body,
     is_idempotent,
 )
@@ -111,6 +112,17 @@ def test_from_url(url, client_args):
     from_args = HTTPClient(*client_args)
     assert from_args.host == from_url.host
     assert from_args.port == from_url.port
+
+
+def test_client_pool_keeps_one_client_per_scheme_host_and_port():
+    pool = HTTPClientPool()
+    plain = pool.get_client("http://127.0.0.1:8443/")
+    tls = pool.get_client("https://127.0.0.1:8443/")
+    assert plain is not tls
+    assert not plain.ssl
+    assert tls.ssl
+    assert pool.get_client("https://127.0.0.1:8443/other") is tls
+    pool.close()
 
 
 class StreamTestIterator:
