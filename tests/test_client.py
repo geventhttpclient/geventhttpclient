@@ -417,6 +417,14 @@ def test_readline_multibyte_splitsep():
         assert len(lines) == 3
 
 
+@pytest.mark.parametrize(
+    "body", [bytearray(b"12345678"), memoryview(b"12345678"), memoryview(b"12345678").cast("I")]
+)
+def test_bytes_like_bodies_are_sent(body):
+    with wsgiserver(check_upload(b"12345678", length=8)):
+        assert HTTPClient(*LISTENER).post("/", body=body).status_code == 200
+
+
 def internal_server_error(sock, addr):
     sock.recv(1024)
     head = (

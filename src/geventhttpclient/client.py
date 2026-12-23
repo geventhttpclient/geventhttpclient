@@ -416,6 +416,10 @@ class HTTPClient:
             body = b""
         elif isinstance(body, str):
             body = body.encode("utf-8")
+        elif isinstance(body, (bytearray, memoryview)):
+            # sending takes bytes or a file; for a memoryview of wider items
+            # len() would not be the number of bytes either
+            body = bytes(body)
 
         # the same case-insensitive merge `_build_request` performs before
         # deciding on the Content-Length header
