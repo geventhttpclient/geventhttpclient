@@ -9,7 +9,6 @@ from geventhttpclient.requests import RequestsResponse, Session
 from geventhttpclient.response import HTTPResponse
 from tests.common import HTTPBIN_HOST
 from tests.common import header_echo_server as _header_echo_server
-from tests.common import parse_request_headers as _parse_request_headers
 
 
 @pytest.mark.network
@@ -569,7 +568,7 @@ def test_raise_for_status_attaches_response_and_request():
 def test_none_header_is_not_sent():
     with _header_echo_server() as received, _Session() as session:
         session.get(f"{_BASE}/", headers={"X-None": None, "X-Kept": "yes"})
-    headers = _parse_request_headers(received[0])
+    headers = received[0].headers
     assert "x-none" not in headers
     assert headers["x-kept"] == "yes"
 
@@ -577,14 +576,14 @@ def test_none_header_is_not_sent():
 def test_none_header_removes_the_session_header_of_the_same_name():
     with _header_echo_server() as received, _Session(headers={"X-Tenant": "acme"}) as session:
         session.get(f"{_BASE}/", headers={"X-Tenant": None})
-    headers = _parse_request_headers(received[0])
+    headers = received[0].headers
     assert "x-tenant" not in headers
 
 
 def test_none_header_in_the_session_headers_is_not_sent():
     with _header_echo_server() as received, _Session(headers={"X-Tenant": None}) as session:
         session.get(f"{_BASE}/")
-    headers = _parse_request_headers(received[0])
+    headers = received[0].headers
     assert "x-tenant" not in headers
 
 
@@ -634,7 +633,7 @@ def test_json_bodies_are_sent(json_value, expected_content_type):
 def test_headers_without_none_are_sent_unchanged():
     with _header_echo_server() as received, _Session(headers={"X-Default": "keep"}) as session:
         session.get(f"{_BASE}/", headers={"X-Other": "value"})
-    headers = _parse_request_headers(received[0])
+    headers = received[0].headers
     assert headers["x-default"] == "keep"
     assert headers["x-other"] == "value"
 
@@ -642,14 +641,14 @@ def test_headers_without_none_are_sent_unchanged():
 def test_none_in_a_multi_value_header_drops_only_that_value():
     with _header_echo_server() as received, _Session() as session:
         session.get(f"{_BASE}/", headers={"X-Multi": ["a", None]})
-    headers = _parse_request_headers(received[0])
+    headers = received[0].headers
     assert headers["x-multi"] == "a"
 
 
 def test_none_line_of_a_headers_instance_is_dropped():
     with _header_echo_server() as received, _Session() as session:
         session.get(f"{_BASE}/", headers=Headers({"X-Multi": ["a", None]}))
-    headers = _parse_request_headers(received[0])
+    headers = received[0].headers
     assert headers["x-multi"] == "a"
 
 
@@ -657,12 +656,12 @@ def test_none_line_of_a_headers_instance_is_dropped():
 def test_headers_instance_together_with_json_and_auth(client_class):
     with _header_echo_server() as received, client_class(auth=("user", "pass")) as client:
         client.post(f"{_BASE}/", json={"a": 1}, headers=Headers({"X-Tenant": "a"}))
-    lines = [line for line in received[0].split("\r\n") if line.lower().startswith("x-tenant")]
-    assert lines == ["X-Tenant: a"]
+    tenant_fields = [field for field in received[0].fields if field[0].lower() == "x-tenant"]
+    assert tenant_fields == [("X-Tenant", "a")]
 
 
 @pytest.mark.parametrize("client_class", [_Session, _httpx.Client])
 def test_authorization_header_wins_over_auth_in_any_case(client_class):
     with _header_echo_server() as received, client_class(auth=("user", "pass")) as client:
         client.get(f"{_BASE}/", headers={"authorization": "Bearer token"})
-    assert _parse_request_headers(received[0])["authorization"] == "Bearer token"
+    assert received[0].headers["authorization"] == "Bearer token"
