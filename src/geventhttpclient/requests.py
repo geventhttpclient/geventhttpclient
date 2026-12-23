@@ -521,7 +521,7 @@ class Session(useragent.UserAgent):
         self._default_auth = resolve_auth(kw.pop("auth", None))
         kw.setdefault("max_redirects", 30)
         super().__init__(*args, **kw)
-        if not self.cookiejar:
+        if self.cookiejar is None:
             self.cookiejar = CookieJar()
 
     def _verify_status(self, status_code: int, url: str | URL | None = None) -> None:
