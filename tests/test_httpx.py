@@ -2,6 +2,7 @@
 
 import base64
 import gzip
+import socket
 from datetime import timedelta
 
 import gevent.event
@@ -11,8 +12,10 @@ from geventhttpclient import httpx
 from geventhttpclient.httpx import (
     Client,
     ConnectError,
+    ConnectTimeout,
     HTTPError,
     HTTPStatusError,
+    ReadTimeout,
     TooManyRedirects,
 )
 from tests.common import LISTENER, read_headers, server, wsgiserver
@@ -211,16 +214,32 @@ def test_elapsed_and_cookies_are_inherited_from_requests_surface():
         assert {cookie.name for cookie in response.cookies} == {"a", "b"}
 
 
-def test_connection_error_is_translated():
-    import socket
-
+def _dead_port_url():
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     dead_port = probe.getsockname()[1]
     probe.close()
+    return f"http://127.0.0.1:{dead_port}/"
 
-    with Client(max_retries=0) as client, pytest.raises(ConnectError):
-        client.request("GET", f"http://127.0.0.1:{dead_port}/")
+
+@pytest.mark.parametrize(
+    ("method", "make_url", "expected"),
+    [
+        ("GET", _dead_port_url, ConnectError),
+        # the server never answers the TLS handshake
+        ("GET", lambda: f"https://127.0.0.1:{LISTENER[1]}/", ConnectTimeout),
+        ("GET", lambda: BASE, ReadTimeout),
+        ("POST", lambda: BASE, ReadTimeout),
+    ],
+    ids=["refused", "connect-timeout", "read-timeout-get", "read-timeout-post"],
+)
+def test_engine_errors_are_translated(method, make_url, expected):
+    release = gevent.event.Event()
+
+    with server(lambda sock, addr: release.wait(5)):
+        with Client(timeout=(0.1, 0.1), max_retries=1) as client, pytest.raises(expected):
+            client.request(method, make_url())
+        release.set()
 
 
 @pytest.mark.parametrize(

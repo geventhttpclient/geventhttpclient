@@ -20,6 +20,7 @@ from urllib.parse import urljoin
 
 from geventhttpclient import useragent
 from geventhttpclient.auth import BasicAuth, resolve_auth
+from geventhttpclient.connectionpool import ConnectTimeoutError
 from geventhttpclient.header import HeadersDataType, copy_headers
 from geventhttpclient.requests import RequestsResponse, Session
 from geventhttpclient.response import HTTPParseError
@@ -166,7 +167,8 @@ _ENGINE_ERRORS: tuple[type[Exception], ...] = (
 )
 
 _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
-    (TimeoutError, TimeoutException),
+    (ConnectTimeoutError, ConnectTimeout),
+    (TimeoutError, ReadTimeout),
     (useragent.BadStatusCode, HTTPStatusError),
     (useragent.RetriesExceeded, TransportError),
     (useragent.UnrewoundBodyError, TransportError),
@@ -181,16 +183,23 @@ def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError
         if error._request is None:
             error._request = request
         return error
-    if isinstance(error, useragent.RetriesExceeded) and "Redirection limit" in str(error):
-        translated: HTTPError = TooManyRedirects(str(error), request=request)
-        translated.__cause__ = error
-        return translated
+    if isinstance(error, useragent.RetriesExceeded):
+        if "Redirection limit" in str(error):
+            translated: HTTPError = TooManyRedirects(str(error), request=request)
+            translated.__cause__ = error
+            return translated
+        original = getattr(error, "original", None)
+        if original is not None:
+            # the error of the last attempt says what went wrong
+            translated = _translate(original, request)
+            translated.__cause__ = error
+            return translated
     for base, target in _TRANSLATIONS:
         if isinstance(error, base):
             translated = target(f"{type(error).__name__}: {error}", request=request)
             translated.__cause__ = error
             return translated
-    # OSError covers socket.timeout (pre-3.10 alias), EPIPE/ECONNRESET & co.
+    # OSError covers EPIPE, ECONNRESET and the like
     translated = NetworkError(f"{type(error).__name__}: {error}", request=request)
     translated.__cause__ = error
     return translated
