@@ -23,6 +23,7 @@ from tests.common import (
     LISTENER_URL,
     TEST_PORT,
     check_upload,
+    parse_request_headers,
     server,
     wsgiserver,
 )
@@ -627,6 +628,44 @@ def test_download(tmp_path):
     fpath = tmp_path / url.rsplit("/", 1)[-1]
     UserAgent().download(url, fpath)
     assert fpath.stat().st_size == 2**20  # 1 MB
+
+
+def test_download_retry_does_not_duplicate_resumed_data(tmp_path):
+    """The first resumed response stalls half way. Without Accept-Ranges, the
+    retry starts at the same offset again."""
+    path = tmp_path / "download"
+    path.write_bytes(b"012")
+    ranges = []
+
+    def handler(sock, addr):
+        head = sock.recv(4096).decode("latin-1")
+        ranges.append(parse_request_headers(head).get("range"))
+        sock.sendall(
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-9/10\r\n"
+            b"Content-Length: 7\r\nConnection: close\r\n\r\n"
+        )
+        if len(ranges) == 1:
+            sock.sendall(b"3456")
+            gevent.sleep(0.5)
+        else:
+            sock.sendall(b"3456789")
+
+    with server(handler):
+        agent = UserAgent(network_timeout=0.1)
+        agent.download(LISTENER_URL, path, chunk_size=2, resume=True)
+    assert ranges == ["bytes=3-", "bytes=3-"]
+    assert path.read_bytes() == b"0123456789"
+
+
+def test_download_raises_retries_exceeded(tmp_path):
+    def handler(sock, addr):
+        sock.recv(4096)
+        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n345")
+        gevent.sleep(0.5)
+
+    with server(handler), pytest.raises(RetriesExceeded) as excinfo:
+        UserAgent(network_timeout=0.1, max_retries=1).download(LISTENER_URL, tmp_path / "file")
+    assert isinstance(excinfo.value.original, TimeoutError)
 
 
 @pytest.mark.network

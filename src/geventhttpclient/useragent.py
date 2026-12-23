@@ -824,7 +824,9 @@ class UserAgent:
 
             with open(fpath, "ab" if offset else "wb") as f:
                 if offset:
-                    f.seek(offset, os.SEEK_SET)
+                    # a failed attempt may have written beyond the offset
+                    f.seek(offset)
+                    f.truncate()
                 try:
                     data = resp.read(chunk_size)
                     with resp:
@@ -832,7 +834,7 @@ class UserAgent:
                             f.write(data)
                             data = resp.read(chunk_size)
                 except BaseException as e:  # noqa: BLE001
-                    self._handle_error(e, url=url)
+                    last_error = self._handle_error(e, url=url)
                     if resp.headers.get("accept-ranges") == "bytes":
                         # Only if this header is set, we can fall back to partial download
                         offset = f.tell()
@@ -840,9 +842,7 @@ class UserAgent:
             # All done, break outer loop
             break
         else:
-            # `e` is only ever bound by the handler above, which python deletes
-            # once it is left; reaching this branch therefore means `e` is gone
-            self._handle_retries_exceeded(url, last_error=e)  # type: ignore[misc]
+            self._handle_retries_exceeded(url, last_error=last_error)
         return cast(CompatResponse, resp)
 
     def _make_request(self, *args: Any, **kw: Any) -> CompatRequest:
