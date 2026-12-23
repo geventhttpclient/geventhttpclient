@@ -18,8 +18,11 @@ import socket
 import ssl
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from typing import Any, NoReturn, cast
-from urllib.parse import urljoin
+from http.cookiejar import Cookie, CookieJar
+from typing import Any, NoReturn, Union, cast
+from urllib.parse import unquote, urljoin
+
+import gevent.ssl
 
 from geventhttpclient import errors
 from geventhttpclient.auth import BasicAuth, resolve_auth
@@ -65,6 +68,12 @@ __all__ = [
     "request",
     "stream",
 ]
+
+
+#: Like httpx, a client follows at most 20 redirects.
+DEFAULT_MAX_REDIRECTS = 20
+
+CookieTypes = CookieJar | Mapping[str, str] | list[tuple[str, str]]
 
 
 # ---------------------------------------------------------------------------
@@ -486,14 +495,156 @@ def _is_known_encoding(encoding: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+class _Unset:
+    """The type of the default of a Timeout parameter that is not given."""
+
+
+_UNSET = _Unset()
+
+TimeoutTypes = Union[float, None, tuple[float | None, ...], "Timeout"]
+
+
+class Timeout:
+    """The timeouts of a client, with the constructor of httpx.
+
+    The engine applies ``connect`` to establishing a connection and ``read``
+    to every wait on the connection after that, sending included; ``write``
+    and ``pool`` are kept but not applied: there is no separate write
+    timeout, and the wait for a free connection is not limited.
+    """
+
+    connect: float | None
+    read: float | None
+    write: float | None
+    pool: float | None
+
+    def __init__(
+        self,
+        timeout: TimeoutTypes | _Unset = _UNSET,
+        *,
+        connect: float | None | _Unset = _UNSET,
+        read: float | None | _Unset = _UNSET,
+        write: float | None | _Unset = _UNSET,
+        pool: float | None | _Unset = _UNSET,
+    ) -> None:
+        if isinstance(timeout, Timeout):
+            if not all(value is _UNSET for value in (connect, read, write, pool)):
+                raise ValueError("a Timeout given as the default takes no other timeouts")
+            connect, read, write, pool = timeout.connect, timeout.read, timeout.write, timeout.pool
+        elif isinstance(timeout, tuple):
+            # (connect, read), optionally followed by write and pool
+            connect, read, write, pool = (*timeout, None, None)[:4]
+        elif timeout is _UNSET and _UNSET in (connect, read, write, pool):
+            raise ValueError(
+                "httpx.Timeout must either include a default, or set all four parameters explicitly."
+            )
+        # the timeout of every phase that is not given on its own
+        default = timeout if timeout is None or isinstance(timeout, (int, float)) else None
+        self.connect = default if isinstance(connect, _Unset) else connect
+        self.read = default if isinstance(read, _Unset) else read
+        self.write = default if isinstance(write, _Unset) else write
+        self.pool = default if isinstance(pool, _Unset) else pool
+
+    def as_dict(self) -> dict[str, float | None]:
+        return {"connect": self.connect, "read": self.read, "write": self.write, "pool": self.pool}
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Timeout) and self.as_dict() == other.as_dict()
+
+    def __repr__(self) -> str:
+        if len({self.connect, self.read, self.write, self.pool}) == 1:
+            return f"Timeout(timeout={self.connect})"
+        return (
+            f"Timeout(connect={self.connect}, read={self.read}, "
+            f"write={self.write}, pool={self.pool})"
+        )
+
+
+DEFAULT_TIMEOUT_CONFIG = Timeout(5.0)
+
+
+def _create_unverified_context(cafile: str | None = None) -> ssl.SSLContext:
+    """Return a TLS context that verifies neither the certificate nor the
+    host name, for ``verify=False``."""
+    context = gevent.ssl.create_default_context(cafile=cafile)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def _make_cookiejar(cookies: CookieTypes) -> CookieJar:
+    """Return a CookieJar with cookies, sent to every host like the cookies
+    httpx makes of a dict; a CookieJar is used as it is."""
+    if isinstance(cookies, CookieJar):
+        return cookies
+    jar = CookieJar()
+    pairs = cookies.items() if isinstance(cookies, Mapping) else cookies
+    for name, value in pairs:
+        jar.set_cookie(
+            Cookie(
+                version=0,
+                name=name,
+                value=value,
+                port=None,
+                port_specified=False,
+                domain="",
+                domain_specified=False,
+                domain_initial_dot=False,
+                path="/",
+                path_specified=True,
+                secure=False,
+                expires=None,
+                discard=True,
+                comment=None,
+                comment_url=None,
+                rest={"HttpOnly": None},  # type: ignore[dict-item]  # how httpx sets it
+                rfc2109=False,
+            )
+        )
+    return jar
+
+
+def _get_verify_options(verify: bool | str | ssl.SSLContext) -> dict[str, Any]:
+    """Return the engine options for the ``verify`` argument of httpx."""
+    if isinstance(verify, ssl.SSLContext):
+        raise NotImplementedError(
+            "verify=<SSLContext> is not supported; pass ssl_context_factory or ssl_options"
+        )
+    if verify is True:
+        return {}
+    if verify is False:
+        return {"insecure": True, "ssl_context_factory": _create_unverified_context}
+    if isinstance(verify, str):
+        return {"ssl_options": {"ca_certs": verify}}
+    raise TypeError(f"verify must be a bool, a str or an SSLContext, not {type(verify).__name__}")
+
+
+def _get_proxy_options(proxy: str | None) -> dict[str, Any]:
+    """Return the engine options for a proxy URL; the engine talks plain
+    HTTP to the proxy and tunnels https requests with CONNECT."""
+    if proxy is None:
+        return {}
+    proxy_url = URL(proxy)
+    if proxy_url.scheme != "http":
+        raise NotImplementedError(f"only an http proxy is supported, not {proxy!r}")
+    return {
+        "proxy_host": proxy_url.host,
+        "proxy_port": proxy_url.port,
+        "proxy_user": unquote(proxy_url.username) if proxy_url.username else None,
+        "proxy_password": unquote(proxy_url.password) if proxy_url.password else None,
+    }
+
+
 class Client(Session):
     """httpx-style synchronous client on the geventhttpclient engine.
 
-    Session-level configuration follows httpx: ``base_url``, ``params``,
-    ``auth`` (``BasicAuth`` or a ``(username, password)`` tuple),
-    ``follow_redirects`` (default ``False``, like httpx) and ``timeout``.
-    Per-request ``cookies``, ``auth`` and ``timeout`` are not implemented;
-    configure them on the client.
+    The parameters of httpx that the engine supports, with the defaults of
+    httpx: a timeout of 5 seconds, no redirects followed, at most 20
+    redirects, a request sent only once. The other keyword arguments are
+    the options of the engine, like ``network_timeout`` or ``concurrency``,
+    and win over the httpx parameters. ``trust_env`` is accepted, but the
+    environment is not read. Per-request ``cookies`` and ``timeout`` are
+    not implemented; configure them on the client.
     """
 
     response_type = Response
@@ -501,6 +652,8 @@ class Client(Session):
     follow_redirects: bool
     base_url: str | None
     auth_header: str | None
+    timeout: Timeout
+    trust_env: bool
 
     #: A header whose value is ``None`` is rejected, like in ``httpx``.
     drop_none_headers = False
@@ -508,11 +661,17 @@ class Client(Session):
     def __init__(
         self,
         *,
-        base_url: str | None = None,
         auth: Any = None,
         params: ParamsDataType | None = None,
+        headers: HeadersDataType | None = None,
+        cookies: CookieTypes | None = None,
+        verify: bool | str | ssl.SSLContext = True,
+        trust_env: bool = True,
+        proxy: str | None = None,
+        timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
         follow_redirects: bool = False,
-        timeout: float | tuple[float, float] | None = None,
+        max_redirects: int = DEFAULT_MAX_REDIRECTS,
+        base_url: str = "",
         **kw: Any,
     ) -> None:
         self.base_url = base_url.rstrip("/") if base_url else None
@@ -526,17 +685,20 @@ class Client(Session):
             # iterable-of-tuples; carry them through unchanged.
             self.session_params = params
         self.follow_redirects = follow_redirects
-        if isinstance(timeout, tuple):
-            if len(timeout) == 2:
-                kw.setdefault("connection_timeout", timeout[0])
-                kw.setdefault("network_timeout", timeout[1])
-            else:
-                raise ValueError("timeout tuple must be (connect, read)")
-        elif timeout is not None:
-            kw.setdefault("network_timeout", timeout)
-        # httpx sends a request only once
-        kw.setdefault("max_retries", 0)
-        super().__init__(**kw)
+        self.trust_env = trust_env
+        self.timeout = Timeout(timeout)
+        if cookies is not None:
+            kw.setdefault("cookiejar", _make_cookiejar(cookies))
+        kw = {
+            "connection_timeout": self.timeout.connect,
+            "network_timeout": self.timeout.read,
+            # httpx sends a request only once
+            "max_retries": 0,
+            **_get_verify_options(verify),
+            **_get_proxy_options(proxy),
+            **kw,
+        }
+        super().__init__(headers=headers, max_redirects=max_redirects, **kw)
 
     def _resolve_url(self, url: str | URL) -> str:
         resolved = str(url)
