@@ -22,6 +22,7 @@ from geventhttpclient import useragent
 from geventhttpclient.auth import BasicAuth, resolve_auth
 from geventhttpclient.header import HeadersDataType, copy_headers
 from geventhttpclient.requests import RequestsResponse, Session
+from geventhttpclient.response import HTTPParseError
 from geventhttpclient.url import URL, ParamsDataType
 from geventhttpclient.useragent import CompatRequest, FilesInput, Payload
 
@@ -154,6 +155,15 @@ class DecodingError(RequestError):
 class InvalidURL(HTTPError):
     """The URL could not be parsed."""
 
+
+# The errors of the engine that _translate turns into the httpx hierarchy. Any
+# other error, like a ValueError for a header value or the gevent.Timeout of
+# the caller, is raised as it is.
+_ENGINE_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    HTTPParseError,
+    useragent.ConnectionError,
+)
 
 _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
     (TimeoutError, TimeoutException),
@@ -427,13 +437,7 @@ class Client(Session):
                     allow_redirects=bool(follow_redirects),
                 ),
             )
-        except HTTPError:
-            raise
-        except TypeError:
-            # a programming error, not a transport error: httpx raises
-            # those as they are
-            raise
-        except BaseException as error:  # noqa: BLE001 - translated into the hierarchy below
+        except _ENGINE_ERRORS as error:
             translated = _translate(error, None)
             if translated._request is None:
                 translated._request = getattr(error, "request", None)
