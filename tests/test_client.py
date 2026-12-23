@@ -601,6 +601,22 @@ _FRAMING_ROWS = [
         content_length=["6"],
     ),
     _framing_row(
+        "empty-file",
+        lambda tmp_path: _file_body(tmp_path, b""),
+        sent=b"",
+        content_length=["0"],
+    ),
+    _framing_row(
+        "put-file-at-eof",
+        lambda tmp_path: _file_body(tmp_path, b"0123456789", position=10),
+        method="PUT",
+        sent=b"",
+        content_length=["0"],
+    ),
+    _framing_row(
+        "get-empty-file", lambda tmp_path: _file_body(tmp_path, b""), method="GET", sent=b""
+    ),
+    _framing_row(
         "file-growing-while-sent",
         _growing_file_body,
         sent=b"0123456789",
