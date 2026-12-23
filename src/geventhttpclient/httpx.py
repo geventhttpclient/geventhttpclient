@@ -20,7 +20,7 @@ from urllib.parse import urljoin
 
 from geventhttpclient import useragent
 from geventhttpclient.auth import BasicAuth, resolve_auth
-from geventhttpclient.header import HeadersDataType
+from geventhttpclient.header import HeadersDataType, copy_headers
 from geventhttpclient.requests import RequestsResponse, Session
 from geventhttpclient.url import URL, ParamsDataType
 from geventhttpclient.useragent import CompatRequest, FilesInput, Payload
@@ -406,11 +406,11 @@ class Client(Session):
             if payload is not None:
                 raise ValueError("Can send either data/content or json, not both at once")
             payload = jsonlib.dumps(json)
-            headers = dict(headers) if headers else {}
+            headers = copy_headers(headers)
             headers["Content-Type"] = "application/json"
 
         if self.auth_header:
-            headers = dict(headers) if headers else {}
+            headers = copy_headers(headers)
             headers.setdefault("Authorization", self.auth_header)
 
         try:

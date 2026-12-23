@@ -8,7 +8,12 @@ from typing import Any, cast
 
 from geventhttpclient import useragent
 from geventhttpclient.auth import resolve_auth
-from geventhttpclient.header import Headers, HeadersDataType, parse_content_type_charset
+from geventhttpclient.header import (
+    Headers,
+    HeadersDataType,
+    copy_headers,
+    parse_content_type_charset,
+)
 from geventhttpclient.response import HTTPSocketResponse
 from geventhttpclient.url import URL, ParamsDataType
 
@@ -473,15 +478,15 @@ class Session(useragent.UserAgent):
         if request_auth is None:
             request_auth = self._default_auth
         if request_auth is not None:
-            headers = dict(headers) if headers else {}
+            # work on a copy, the caller keeps their own headers
+            headers = copy_headers(headers)
             headers.setdefault("Authorization", request_auth)
 
         if json is not None:
             if data:
                 raise ValueError("Can send either data or json, not both at once")
             data = jsonlib.dumps(json)
-            # work on a copy, the caller keeps their own headers
-            headers = dict(headers) if headers else {}
+            headers = copy_headers(headers)
             headers["Content-Type"] = "application/json"
 
         started = time.monotonic()

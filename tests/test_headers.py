@@ -7,7 +7,12 @@ from urllib.request import Request
 
 import pytest
 
-from geventhttpclient.header import Headers, check_header_values, filter_invalid_fields
+from geventhttpclient.header import (
+    Headers,
+    check_header_values,
+    copy_headers,
+    filter_invalid_fields,
+)
 from geventhttpclient.response import HTTPResponse
 
 CUR_YEAR = datetime.now().year
@@ -358,3 +363,37 @@ def test_filter_invalid_fields_accepts_a_mapping_and_a_headers_instance():
     # a multi value header keeps the lines that have a value
     filtered = filter_invalid_fields({"X-Multi": ["a", None]})
     assert filtered.getlist("x-multi") == ["a"]
+
+
+def test_dict_conversion_returns_the_values():
+    h = Headers([("Content-Type", "text/plain"), ("Set-Cookie", "a=1"), ("set-cookie", "b=2")])
+    expected = {"content-type": "text/plain", "set-cookie": ["a=1", "b=2"]}
+    assert dict(h) == expected
+    assert {**h} == expected
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        Headers([("X-Multi", "a"), ("x-multi", "b")]),
+        {"x-multi": ["a", "b"]},
+    ],
+    ids=["headers", "dict"],
+)
+def test_copy_headers_leaves_the_original_alone(headers):
+    copied = copy_headers(headers)
+    copied.add("X-Multi", "c")
+    copied["X-New"] = "d"
+    assert copied.getlist("x-multi") == ["a", "b", "c"]
+    original = headers.getlist("x-multi") if isinstance(headers, Headers) else headers["x-multi"]
+    assert original == ["a", "b"]
+    assert "x-new" not in headers
+
+
+def test_copy_headers_keeps_the_later_of_two_fields_differing_in_case():
+    copied = copy_headers({"authorization": "first", "Authorization": "second"})
+    assert copied.getlist("authorization") == ["second"]
+
+
+def test_copy_headers_of_none_is_empty():
+    assert copy_headers(None) == Headers()

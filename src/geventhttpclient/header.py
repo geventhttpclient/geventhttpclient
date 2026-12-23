@@ -118,6 +118,11 @@ class Headers(dict[str, _StoredEntry]):
     def __ne__(self, other: object) -> bool:
         return not self.__eq__(other)
 
+    def __iter__(self) -> Iterator[str]:
+        # dict(headers) and {**headers} copy the raw storage of dict
+        # subclasses, unless __iter__ is overridden
+        return dict.__iter__(self)
+
     # Both views dispatch through our accessors: values() reads the decoded
     # header values instead of the raw stored field/value tuples, and the keys
     # view keeps the case-insensitive membership of "field in headers".
@@ -416,3 +421,17 @@ def filter_invalid_fields(headers: HeadersDataType) -> Headers:
             continue
         filtered.add(field, value)
     return filtered
+
+
+def copy_headers(headers: HeadersDataType | None) -> Headers:
+    """A case-insensitive copy of request headers, to add fields to without
+    touching the caller's headers.
+
+    Of two fields which differ only in case, the later one wins, as in
+    :meth:`Headers.update`.
+    """
+    if isinstance(headers, Headers):
+        return headers.copy()
+    copied = Headers()
+    copied.update(headers or {})
+    return copied
