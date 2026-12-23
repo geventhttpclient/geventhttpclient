@@ -171,12 +171,15 @@ class CompatRequest(urllib.request.Request):
         self.payload = value
 
     def set_url(self, url: str | URL, params: ParamsDataType | None = None) -> None:
-        if isinstance(url, URL):
+        if params:
+            self.url_split = URL(str(url), params=params)
+            self.url = str(self.url_split)
+        elif isinstance(url, URL):
             self.url = str(url)
             self.url_split = url
         else:
             self.url = url
-            self.url_split = URL(self.url, params=params)
+            self.url_split = URL(url)
         # the base class keeps these as plain attributes, parsed from the URL;
         # host is the netloc there, port and userinfo included, get_host is our
         # own reading and stays without both

@@ -45,8 +45,10 @@ class URL:
 
         if params is not None:
             new_params = _encode_params(params)
-            # bytes params are not supported together with a str query
-            query = query + "&" + new_params if query else new_params  # type: ignore[operator,assignment]
+            if isinstance(new_params, bytes):
+                new_params = new_params.decode("utf-8")
+            if new_params:
+                query = query + "&" + new_params if query else new_params
         self._parsed = urlparse.ParseResult(scheme, netloc, path, parsed_params, query, fragment)
 
     def __str__(self) -> str:
