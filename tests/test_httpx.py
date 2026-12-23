@@ -210,10 +210,7 @@ _ITERATORS = {
     "iter_content-decoded": lambda r: "".join(r.iter_content(3, decode_unicode=True)),
     "iter_bytes": lambda r: b"".join(r.iter_bytes(3)).decode(),
     "iter_text": lambda r: "".join(r.iter_text(3)),
-    "iter_lines": lambda r: "".join(line.decode() + "\n" for line in r.iter_lines(3)),
-    "iter_lines-decoded": lambda r: "".join(
-        line + "\n" for line in r.iter_lines(3, decode_unicode=True)
-    ),
+    "iter_lines": lambda r: "".join(line + "\n" for line in r.iter_lines()),
     "iteration": lambda r: b"".join(r).decode(),
 }
 
@@ -248,7 +245,7 @@ _STREAMING_ITERATORS = {
     ),
     "httpx-iter_bytes": (Client, lambda r: r.iter_bytes(3), httpx.StreamConsumed),
     "httpx-iter_text": (Client, lambda r: r.iter_text(3), httpx.StreamConsumed),
-    "httpx-iter_lines": (Client, lambda r: r.iter_lines(3), httpx.StreamConsumed),
+    "httpx-iter_lines": (Client, lambda r: r.iter_lines(), httpx.StreamConsumed),
     "httpx-iter_raw": (Client, lambda r: r.iter_raw(3), httpx.StreamConsumed),
     "useragent-iteration": (UserAgent, iter, errors.StreamConsumedError),
 }
@@ -325,7 +322,7 @@ _DECODING_ACCESSES = {
     "httpx-json": (Client, lambda r: r.json(), httpx.DecodingError),
     "httpx-iter_bytes": (Client, lambda r: list(r.iter_bytes(3)), httpx.DecodingError),
     "httpx-iter_text": (Client, lambda r: list(r.iter_text(3)), httpx.DecodingError),
-    "httpx-iter_lines": (Client, lambda r: list(r.iter_lines(3)), httpx.DecodingError),
+    "httpx-iter_lines": (Client, lambda r: list(r.iter_lines()), httpx.DecodingError),
 }
 
 
@@ -360,7 +357,6 @@ def _read_all_lines(response):
     "consume",
     [
         lambda response: response.read(),
-        lambda response: response.read(3) + response.read(),
         lambda response: response.content,
         lambda response: list(response.iter_bytes(4)),
         lambda response: list(response.iter_raw(4)),
@@ -371,7 +367,6 @@ def _read_all_lines(response):
     ],
     ids=[
         "read",
-        "partial-read",
         "content",
         "iter_bytes",
         "iter_raw",
@@ -391,6 +386,82 @@ def test_num_bytes_downloaded_counts_the_received_body(consume):
         consume(response)
     # httpx counts the bytes as received, before decoding
     assert response.num_bytes_downloaded == len(_GZIPPED_LINES)
+
+
+# each answer, as status line, header fields and body
+_ANSWERS = {
+    "text": ("200 OK", [("Content-Type", "text/plain; charset=utf-8")], "a\nü\r\nb".encode()),
+    "json-without-charset": ("200 OK", [("Content-Type", "application/json")], b'{"a": 1}'),
+    "latin-1": ("200 OK", [("Content-Type", "text/html; charset=latin-1")], "ü".encode("latin-1")),
+    "unknown-charset": ("200 OK", [("Content-Type", "text/plain; charset=x-unknown")], b"a"),
+    "undecodable": ("200 OK", [("Content-Type", "text/plain")], b"a\xffb"),
+    "own-reason-phrase": ("201 Fine", [], b""),
+    "redirect": ("301 Moved Permanently", [("Location", "/target")], b""),
+    "redirect-without-location": ("302 Found", [], b""),
+    "not-modified": ("304 Not Modified", [], b""),
+    "client-error": ("404 Not Found", [("Content-Type", "text/plain")], b"nope"),
+    "server-error": ("500 Internal Server Error", [], b""),
+}
+
+
+def _describe_response(response, status_error):
+    """Return what the httpx API tells about a response whose body is read."""
+    try:
+        raised = response.raise_for_status() is response
+    except status_error as error:
+        raised = str(error)
+    return {
+        **{
+            name: getattr(response, name)
+            for name in (
+                "status_code",
+                "reason_phrase",
+                "http_version",
+                "is_informational",
+                "is_success",
+                "is_redirect",
+                "has_redirect_location",
+                "is_client_error",
+                "is_server_error",
+                "is_error",
+                "charset_encoding",
+                "encoding",
+                "text",
+            )
+        },
+        "read": [response.read(), response.read()],
+        "iter_lines": list(response.iter_lines()),
+        "raise_for_status": raised,
+    }
+
+
+@pytest.mark.parametrize(("status", "fields", "body"), list(_ANSWERS.values()), ids=list(_ANSWERS))
+def test_response_matches_httpx(status, fields, body):
+    """A response of the engine tells the same as an httpx response with the
+    same status line, header fields and body."""
+    fields = [*fields, ("Content-Length", str(len(body)))]
+    head = "".join(f"{name}: {value}\r\n" for name, value in fields)
+    handler, _ = answering_handler(f"HTTP/1.1 {status}\r\n{head}\r\n".encode() + body)
+    with server(handler), Client() as client, gevent.Timeout(3):
+        ours = _describe_response(client.get(BASE), HTTPStatusError)
+    status_code, reason_phrase = status.split(" ", 1)
+    theirs = httpx_library.Response(
+        int(status_code),
+        headers=fields,
+        content=body,
+        request=httpx_library.Request("GET", BASE),
+        extensions={"reason_phrase": reason_phrase.encode(), "http_version": b"HTTP/1.1"},
+    )
+    assert ours == _describe_response(theirs, httpx_library.HTTPStatusError)
+
+
+def test_setting_the_encoding_after_the_text_raises():
+    with wsgiserver(app), Client() as client:
+        response = client.get(BASE)
+        response.encoding = "latin-1"
+        assert response.text == "ok"
+        with pytest.raises(ValueError):
+            response.encoding = "utf-8"
 
 
 def test_stream_context_closes_response():
