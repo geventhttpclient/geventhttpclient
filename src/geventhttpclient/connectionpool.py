@@ -12,6 +12,8 @@ from gevent import lock
 from gevent.monkey import get_original
 from gevent.ssl import create_default_context
 
+from geventhttpclient.errors import ConnectTimeoutError as ConnectTimeoutError  # noqa: PLC0414
+
 _certs = get_default_verify_paths()
 _CA_CERTS = _certs.cafile or _certs.capath
 
@@ -30,11 +32,6 @@ try:
     _poll = get_original("select", "poll")
 except AttributeError:  # Windows has no poll(), but its select() has no such limit
     _poll = None
-
-
-class ConnectTimeoutError(TimeoutError):
-    """Connecting to the server, including a proxy tunnel and the TLS
-    handshake, timed out."""
 
 
 class ConnectionPool:

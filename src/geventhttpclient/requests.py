@@ -8,6 +8,7 @@ from typing import Any, cast
 
 from geventhttpclient import useragent
 from geventhttpclient.auth import resolve_auth
+from geventhttpclient.errors import BadStatusCode
 from geventhttpclient.header import (
     Headers,
     HeadersDataType,
@@ -171,7 +172,7 @@ class RequestsResponse(useragent.CompatResponse):
         if 400 <= self.status_code < 600:
             # requests' HTTPError carries the response and request that caused
             # it - mirror that so callers can inspect them after catching
-            error = useragent.BadStatusCode(self.url)
+            error = BadStatusCode(self.url)
             error.code = self.status_code
             error.text = f"{self.status_code} {self.reason} Error for url: {self.url}"
             error.response = self

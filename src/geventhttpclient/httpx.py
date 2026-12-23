@@ -18,12 +18,10 @@ from contextlib import contextmanager
 from typing import Any, cast
 from urllib.parse import urljoin
 
-from geventhttpclient import useragent
+from geventhttpclient import errors
 from geventhttpclient.auth import BasicAuth, resolve_auth
-from geventhttpclient.connectionpool import ConnectTimeoutError
 from geventhttpclient.header import HeadersDataType, copy_headers
 from geventhttpclient.requests import RequestsResponse, Session
-from geventhttpclient.response import HTTPParseError
 from geventhttpclient.url import URL, ParamsDataType
 from geventhttpclient.useragent import CompatRequest, FilesInput, Payload
 
@@ -159,20 +157,22 @@ class InvalidURL(HTTPError):
 
 # The errors of the engine that _translate turns into the httpx hierarchy. Any
 # other error, like a ValueError for a header value or the gevent.Timeout of
-# the caller, is raised as it is.
+# the caller, is raised as it is. errors.RequestError is the base class of the
+# engine's request errors, not the httpx-named RequestError above.
 _ENGINE_ERRORS: tuple[type[Exception], ...] = (
     OSError,
-    HTTPParseError,
-    useragent.ConnectionError,
+    errors.HTTPParseError,
+    errors.RequestError,
 )
 
 _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
-    (ConnectTimeoutError, ConnectTimeout),
+    (errors.ConnectTimeoutError, ConnectTimeout),
     (TimeoutError, ReadTimeout),
-    (useragent.BadStatusCode, HTTPStatusError),
-    (useragent.RetriesExceeded, TransportError),
-    (useragent.UnrewoundBodyError, TransportError),
-    (useragent.UnsupportedRedirectSchemeError, TransportError),
+    (errors.BadStatusCode, HTTPStatusError),
+    (errors.RetriesExceeded, TransportError),
+    (errors.UnrewoundBodyError, TransportError),
+    (errors.UnsupportedRedirectSchemeError, TransportError),
+    # the builtin ConnectionError, an OSError such as a refused connection
     (ConnectionError, ConnectError),
 )
 
@@ -183,7 +183,7 @@ def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError
         if error._request is None:
             error._request = request
         return error
-    if isinstance(error, useragent.RetriesExceeded):
+    if isinstance(error, errors.RetriesExceeded):
         if "Redirection limit" in str(error):
             translated: HTTPError = TooManyRedirects(str(error), request=request)
             translated.__cause__ = error

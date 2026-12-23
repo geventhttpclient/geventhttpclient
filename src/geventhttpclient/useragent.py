@@ -12,7 +12,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from datetime import timedelta
 from http.cookiejar import CookieJar
 from types import TracebackType
-from typing import IO, Any, ClassVar, Final, Literal, Never, Self, cast, overload
+from typing import IO, TYPE_CHECKING, Any, ClassVar, Final, Literal, Never, Self, cast, overload
 
 import brotli
 import gevent
@@ -24,6 +24,15 @@ from geventhttpclient.client import (
     _rewind_body,
     is_idempotent,
 )
+from geventhttpclient.errors import BadStatusCode as BadStatusCode  # noqa: PLC0414
+from geventhttpclient.errors import EmptyResponse as EmptyResponse  # noqa: PLC0414
+from geventhttpclient.errors import RequestError as RequestError  # noqa: PLC0414
+from geventhttpclient.errors import RetriesExceeded as RetriesExceeded  # noqa: PLC0414
+from geventhttpclient.errors import UnrewoundBodyError as UnrewoundBodyError  # noqa: PLC0414
+from geventhttpclient.errors import (
+    UnsupportedRedirectSchemeError as UnsupportedRedirectSchemeError,  # noqa: PLC0414
+)
+from geventhttpclient.errors import _resolve_deprecated_name
 from geventhttpclient.header import (
     Headers,
     HeadersDataType,
@@ -57,64 +66,14 @@ FilesInput = Mapping[str, Any] | Iterable[tuple[str, Any]]
 CookieJarLike = CookieJar | None
 
 
-class ConnectionError(Exception):
-    url: str | URL | None
-    text: str
-    kw_text: str
+if TYPE_CHECKING:
+    # the deprecated name for type checkers; a module level __getattr__
+    # would make every unknown attribute of this module look valid
+    ConnectionError = RequestError
+else:
 
-    def __init__(self, url: str | URL | None, *args: Any, **kw: Any) -> None:
-        self.url = url
-        self.__dict__.update(kw)
-        if args and isinstance(args[0], str):
-            self.text = args[0] if len(args) == 1 else args[0] + ": " + str(args[1:])
-        else:
-            self.text = str(args[0]) if len(args) == 1 else ""
-        if kw:
-            self.text += ", " if self.text else ""
-            self.kw_text = ", ".join(f"{key}={val}" for key, val in kw.items())
-            self.text += self.kw_text
-        else:
-            # keep a message carried in args intact; only the kw appendix is empty
-            self.kw_text = ""
-
-    def __str__(self) -> str:
-        if self.text:
-            return f"URL {self.url}: {self.text}"
-        else:
-            return f"URL {self.url}"
-
-    def __repr__(self) -> str:
-        repr_str = super().__repr__()
-        if self.kw_text:
-            return repr_str.replace(")", f", {self.kw_text})")
-        return repr_str
-
-
-class RetriesExceeded(ConnectionError):
-    pass
-
-
-class BadStatusCode(ConnectionError):
-    # populated by raise_for_status() and the urlopen status check: the
-    # failing status code plus the response/request that caused it.
-    # The annotations are only for documentation; mypy cannot see
-    # the dynamic attribute writes inside the except branches, so
-    # the assignments below keep a # type: ignore marker.
-    code: int = 0
-    response: "CompatResponse | None"
-    request: "CompatRequest | None"
-
-
-class EmptyResponse(ConnectionError):
-    pass
-
-
-class UnrewoundBodyError(ConnectionError):
-    pass
-
-
-class UnsupportedRedirectSchemeError(ConnectionError):
-    pass
+    def __getattr__(name: str) -> type[RequestError]:
+        return _resolve_deprecated_name(__name__, name)
 
 
 class CompatRequest(urllib.request.Request):

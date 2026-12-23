@@ -13,6 +13,7 @@ import gevent.socket
 import gevent.ssl
 
 from geventhttpclient import connectionpool, header, response
+from geventhttpclient.errors import HTTPConnectionClosed
 
 _UNKNOWN = getattr(http.client, "_UNKNOWN", "UNKNOWN")
 # taken before patch() replaces it with ours
@@ -40,7 +41,7 @@ class HTTPLibHeaders(header.Headers):
         return list(super().items())
 
 
-class RemoteDisconnected(response.HTTPConnectionClosed, http.client.RemoteDisconnected):
+class RemoteDisconnected(HTTPConnectionClosed, http.client.RemoteDisconnected):
     """The server closed the connection before it sent a response.
 
     http.client raises RemoteDisconnected here, and httplib2 retries a request
@@ -64,7 +65,7 @@ class HTTPResponse(response.HTTPSocketResponse):
         method = "GET" if method is None else method.upper()
         try:
             super().__init__(sock, method=method, **kw)
-        except response.HTTPConnectionClosed as e:
+        except HTTPConnectionClosed as e:
             # raised only before the status line, while the headers are read
             raise RemoteDisconnected(*e.args) from e
         # urllib3's read_chunked() inspects the request method through
