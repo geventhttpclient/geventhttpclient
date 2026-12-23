@@ -7,6 +7,7 @@ in their own module: ``geventhttpclient.httpx`` and ``geventhttpclient.httplib``
 """
 
 import builtins
+import socket
 import warnings
 from typing import TYPE_CHECKING, Any
 
@@ -24,8 +25,10 @@ __all__ = [
     "HTTPConnectionClosed",
     "HTTPParseError",
     "HTTPProtocolViolationError",
+    "HostResolutionError",
     "InvalidURL",
     "MissingSchemeError",
+    "PoolClosedError",
     "ProxyError",
     "RequestError",
     "RetriesExceeded",
@@ -47,6 +50,16 @@ class HTTPProtocolViolationError(HTTPParseError):
 class ConnectTimeoutError(TimeoutError):
     """Connecting to the server, including a proxy tunnel and the TLS
     handshake, timed out."""
+
+
+class HostResolutionError(socket.gaierror):
+    """The host to connect to, the proxy if there is one, resolved to no
+    address. It is a socket.gaierror, like a failed lookup of getaddrinfo."""
+
+
+class PoolClosedError(RuntimeError):
+    """The connection pool of a client is closed, also while a request waited
+    for a connection from it. It is a RuntimeError, which it was before."""
 
 
 class InvalidURL(ValueError):

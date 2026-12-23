@@ -709,12 +709,14 @@ def test_authorization_header_wins_over_auth_in_any_case(client_class):
 import zlib as _zlib
 from contextlib import contextmanager as _contextmanager
 from contextlib import nullcontext as _nullcontext
+from unittest import mock as _mock
 
 import gevent as _gevent
 import gevent.event as _gevent_event
 import requests.exceptions as _requests_exceptions
 
 from geventhttpclient import errors as _errors
+from geventhttpclient.connectionpool import ConnectionPool as _ConnectionPool
 from tests.common import dead_port_url as _dead_port_url
 from tests.common import read_headers as _read_headers
 from tests.common import server as _server
@@ -762,6 +764,12 @@ def _silent_server():
     with _server(lambda sock, addr: release.wait(5)):
         yield
         release.set()
+
+
+def _host_without_addresses():
+    """getaddrinfo answers without an address, which a real resolver cannot
+    be made to do."""
+    return _mock.patch.object(_ConnectionPool, "_resolve", return_value=[])
 
 
 def _redirect_loop_app(environ, start_response):
@@ -875,6 +883,16 @@ _ConnectionError = _requests.ConnectionError
             (),
             (_errors.UnrewoundBodyError,),
         ),
+        (
+            _host_without_addresses,
+            {},
+            "GET",
+            lambda: _BASE,
+            {},
+            _ConnectionError,
+            (),
+            (_errors.HostResolutionError,),
+        ),
     ],
     ids=[
         "refused",
@@ -886,6 +904,7 @@ _ConnectionError = _requests.ConnectionError
         "invalid-schema",
         "invalid-url",
         "unrewindable-body",
+        "host-without-addresses",
     ],
 )
 def test_engine_errors_are_translated(

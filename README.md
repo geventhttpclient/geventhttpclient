@@ -333,6 +333,12 @@ root as well:
   - `HTTPProtocolViolationError`: the server sent data after the end of the response
 - `ConnectTimeoutError` (a `TimeoutError`): connecting, including a proxy tunnel and the TLS
   handshake, timed out
+- `HostResolutionError` (a `socket.gaierror`): the host or the proxy resolved to no address; the
+  requests-compatible `Session` raises its `ConnectionError`, `geventhttpclient.httpx` raises
+  `httpx.ConnectError`, as for any failed name resolution
+- `PoolClosedError` (a `RuntimeError`): a request on a closed client, also one that waited for a
+  connection while the client was closed; the requests-compatible `Session` raises its
+  `ConnectionError`, `geventhttpclient.httpx` raises it as it is, like httpx a `RuntimeError`
 - `InvalidURL` (a `ValueError`): a URL cannot be requested: it has no host, a bad port or IPv6
   address, or an invalid percent-escape sequence. It is raised before anything is sent
   - `MissingSchemeError`, `UnsupportedSchemeError`: the URL has no scheme, or one other than `http`

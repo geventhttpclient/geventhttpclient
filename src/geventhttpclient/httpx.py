@@ -13,6 +13,7 @@ Not every httpx feature has an equivalent here. Per-request ``auth``,
 from __future__ import annotations
 
 import json as jsonlib
+import socket
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, cast
@@ -186,8 +187,10 @@ class StreamConsumed(StreamError, errors.StreamConsumedError):
 
 # The errors of the engine that _translate turns into the httpx hierarchy. Any
 # other error, like a ValueError for a header value or the gevent.Timeout of
-# the caller, is raised as it is. errors.RequestError is the base class of the
-# engine's request errors, not the httpx-named RequestError above.
+# the caller, is raised as it is; so is errors.PoolClosedError, a RuntimeError
+# like the one httpx raises for a closed client. errors.RequestError is the
+# base class of the engine's request errors, not the httpx-named RequestError
+# above.
 _ENGINE_ERRORS: tuple[type[Exception], ...] = (
     OSError,
     errors.HTTPParseError,
@@ -206,6 +209,8 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
     (errors.InvalidURL, InvalidURL),
     # the builtin ConnectionError, an OSError such as a refused connection
     (ConnectionError, ConnectError),
+    # a failed name resolution, HostResolutionError included
+    (socket.gaierror, ConnectError),
 )
 
 

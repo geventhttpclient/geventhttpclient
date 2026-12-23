@@ -2,6 +2,7 @@ import builtins
 import http.client
 import importlib
 import importlib.util
+import socket
 import warnings
 
 import pytest
@@ -16,6 +17,8 @@ ERRORS = [
     ("HTTPConnectionClosed", "response", (errors.HTTPParseError,)),
     ("HTTPProtocolViolationError", "response", (errors.HTTPParseError,)),
     ("ConnectTimeoutError", "connectionpool", (TimeoutError,)),
+    ("HostResolutionError", "errors", (socket.gaierror,)),
+    ("PoolClosedError", "errors", (RuntimeError,)),
     ("InvalidURL", "url", (ValueError,)),
     ("MissingSchemeError", "errors", (errors.InvalidURL,)),
     ("UnsupportedSchemeError", "errors", (errors.InvalidURL,)),

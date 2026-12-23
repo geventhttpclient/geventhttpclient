@@ -246,6 +246,7 @@ _TRANSLATED_ERRORS: tuple[type[Exception], ...] = (
     errors.HTTPParseError,
     errors.RequestError,
     errors.InvalidURL,
+    errors.PoolClosedError,
     jsonlib.JSONDecodeError,
 )
 
@@ -261,8 +262,10 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[RequestException]], ...] = (
     (errors.UnsupportedRedirectSchemeError, InvalidSchema),
     (errors.InvalidURL, InvalidURL),
     (errors.UnrewoundBodyError, UnrewindableBodyError),
+    # like the ClosedPoolError of urllib3 in requests
+    (errors.PoolClosedError, ConnectionError),
     # a broken response; the builtin ConnectionError, like a refused or a
-    # reset connection; a failed name resolution
+    # reset connection; a failed name resolution, HostResolutionError included
     (errors.HTTPParseError, ConnectionError),
     (OSError, ConnectionError),
 )

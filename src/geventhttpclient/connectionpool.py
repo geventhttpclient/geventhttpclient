@@ -13,7 +13,7 @@ from gevent.monkey import get_original
 from gevent.ssl import create_default_context
 
 from geventhttpclient.errors import ConnectTimeoutError as ConnectTimeoutError  # noqa: PLC0414
-from geventhttpclient.errors import ProxyError
+from geventhttpclient.errors import HostResolutionError, PoolClosedError, ProxyError
 
 _certs = get_default_verify_paths()
 _CA_CERTS = _certs.cafile or _certs.capath
@@ -163,7 +163,9 @@ class ConnectionPool:
         if first_error:
             raise first_error
         else:
-            raise RuntimeError(f"Cannot resolve {self._connection_host}:{self._connection_port}")
+            raise HostResolutionError(
+                f"Cannot resolve {self._connection_host}:{self._connection_port}"
+            )
 
     def after_connect(self, sock: gevent.socket.socket) -> None:
         pass
@@ -247,12 +249,12 @@ class ConnectionPool:
     def get_socket(self) -> gevent.socket.socket:
         """get a socket from the pool. This blocks until one is available."""
         if self._closed:
-            raise RuntimeError("connection pool closed")
+            raise PoolClosedError("connection pool closed")
         self._semaphore.acquire()
         if self._closed:
             # closed while waiting for a slot
             self._semaphore.release()
-            raise RuntimeError("connection pool closed")
+            raise PoolClosedError("connection pool closed")
 
         # Try to get a valid connection from the pool
         while not self._socket_queue.empty():

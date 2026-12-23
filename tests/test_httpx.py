@@ -466,6 +466,8 @@ _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
         ("GET", lambda: f"127.0.0.1:{LISTENER[1]}/", {}, InvalidURL),
         ("GET", lambda: f"ftp://127.0.0.1:{LISTENER[1]}/", {}, InvalidURL),
         ("GET", lambda: "http://127.0.0.1:99999/", {}, InvalidURL),
+        # an IPv6 address has no IPv4 address to resolve to
+        ("GET", lambda: f"http://[::1]:{LISTENER[1]}/", {"disable_ipv6": True}, ConnectError),
     ],
     ids=[
         "refused",
@@ -475,6 +477,7 @@ _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
         "missing-scheme",
         "unsupported-scheme",
         "invalid-url",
+        "unresolvable-host",
     ],
 )
 def test_engine_errors_are_translated(method, make_url, client_kwargs, expected):
@@ -508,6 +511,24 @@ def test_invalid_request_raises_its_own_error(client_class, kwargs, expected):
     with client_class() as client, pytest.raises(expected) as raised:
         client.request("POST", BASE, **kwargs)
     assert not isinstance(raised.value, (HTTPError, requests.RequestException))
+
+
+@pytest.mark.parametrize(
+    ("client_class", "expected"),
+    [(Client, errors.PoolClosedError), (requests.Session, requests.ConnectionError)],
+    ids=["httpx", "requests"],
+)
+def test_closed_pool_raises_pool_closed_error(client_class, expected):
+    """httpx raises a RuntimeError for a closed client, which PoolClosedError
+    is; requests raises a ConnectionError for the closed pool of urllib3."""
+    with client_class() as client:
+        client.clientpool.get_client(BASE).close()
+        with pytest.raises(expected) as raised:
+            client.request("GET", BASE)
+    error = raised.value
+    assert type(error) is expected
+    pool_closed = error if expected is errors.PoolClosedError else error.__cause__
+    assert type(pool_closed) is errors.PoolClosedError
 
 
 @pytest.mark.parametrize("client_class", [Client, requests.Session], ids=["httpx", "requests"])
