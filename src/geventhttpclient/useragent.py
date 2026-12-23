@@ -934,6 +934,8 @@ class UserAgent:
                             return ret
             else:
                 e = RetriesExceeded(url, f"Redirection limit reached ({self.max_redirects})")  # type: ignore[misc]
+                # the last redirect response, which the limit refused to follow
+                e.response = resp  # type: ignore[attr-defined,misc]
                 last_error = self._handle_error(e, url=url)  # type: ignore[misc]
         return self._handle_retries_exceeded(url, last_error=last_error)
 

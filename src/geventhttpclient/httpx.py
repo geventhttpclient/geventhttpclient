@@ -14,14 +14,14 @@ from __future__ import annotations
 
 import json as jsonlib
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, cast
 from urllib.parse import urljoin
 
 from geventhttpclient import errors
 from geventhttpclient.auth import BasicAuth, resolve_auth
 from geventhttpclient.header import HeadersDataType, copy_headers
-from geventhttpclient.requests import RequestsResponse, Session
+from geventhttpclient.requests import RequestsResponse, Session, _is_redirect_limit
 from geventhttpclient.url import URL, ParamsDataType
 from geventhttpclient.useragent import CompatRequest, FilesInput, Payload
 
@@ -157,8 +157,9 @@ class DecodingError(RequestError, errors.ContentDecodingError):
     """
 
 
-class InvalidURL(HTTPError):
-    """The URL could not be parsed."""
+class InvalidURL(HTTPError, errors.InvalidURL):
+    """The URL could not be parsed or has no http or https scheme or no host.
+    Unlike in httpx, it is a ValueError too."""
 
 
 class StreamError(RuntimeError):
@@ -179,6 +180,7 @@ _ENGINE_ERRORS: tuple[type[Exception], ...] = (
     OSError,
     errors.HTTPParseError,
     errors.RequestError,
+    errors.InvalidURL,
 )
 
 _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
@@ -188,6 +190,7 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
     (errors.RetriesExceeded, TransportError),
     (errors.UnrewoundBodyError, TransportError),
     (errors.UnsupportedRedirectSchemeError, TransportError),
+    (errors.InvalidURL, InvalidURL),
     # the builtin ConnectionError, an OSError such as a refused connection
     (ConnectionError, ConnectError),
 )
@@ -200,7 +203,7 @@ def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError
             error._request = request
         return error
     if isinstance(error, errors.RetriesExceeded):
-        if "Redirection limit" in str(error):
+        if _is_redirect_limit(error):
             translated: HTTPError = TooManyRedirects(str(error), request=request)
             translated.__cause__ = error
             return translated
@@ -233,6 +236,11 @@ class Response(RequestsResponse):
     _num_bytes_downloaded = 0
     stream_consumed_error = StreamConsumed
     content_decoding_error = DecodingError
+
+    def _translating_errors(self) -> AbstractContextManager[None]:
+        """Raise the errors of a body access as they are; only the errors of
+        Client.request are translated into the httpx hierarchy."""
+        return nullcontext()
 
     @property
     def is_informational(self) -> bool:
@@ -440,26 +448,31 @@ class Client(Session):
             headers = copy_headers(headers)
             headers.setdefault("Authorization", self.auth_header)
 
+        return cast(
+            Response,
+            super().request(
+                method,
+                self._resolve_url(url),
+                params=self._merge_params(params),
+                headers=headers,
+                files=files,
+                json=None,
+                data=payload,
+                allow_redirects=bool(follow_redirects),
+            ),
+        )
+
+    @contextmanager
+    def _translating_errors(self) -> Iterator[None]:
+        """Raise the errors of sending a request, its redirects and retries
+        included, as the httpx exceptions."""
         try:
-            response = cast(
-                Response,
-                super().request(
-                    method,
-                    self._resolve_url(url),
-                    params=self._merge_params(params),
-                    headers=headers,
-                    files=files,
-                    json=None,
-                    data=payload,
-                    allow_redirects=bool(follow_redirects),
-                ),
-            )
+            yield
         except _ENGINE_ERRORS as error:
             translated = _translate(error, None)
             if translated._request is None:
                 translated._request = getattr(error, "request", None)
             raise translated from translated.__cause__
-        return response
 
     @contextmanager
     def stream(self, method: str, url: str, **kw: Any) -> Iterator[Response]:

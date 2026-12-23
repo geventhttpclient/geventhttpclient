@@ -680,3 +680,308 @@ def test_authorization_header_wins_over_auth_in_any_case(client_class):
     with _header_echo_server() as received, client_class(auth=("user", "pass")) as client:
         client.get(f"{_BASE}/", headers={"authorization": "Bearer token"})
     assert received[0].headers["authorization"] == "Bearer token"
+
+
+# ---------------------------------------------------------------------------
+# Exceptions, mirroring requests.exceptions
+# ---------------------------------------------------------------------------
+
+import zlib as _zlib
+from contextlib import contextmanager as _contextmanager
+from contextlib import nullcontext as _nullcontext
+
+import gevent as _gevent
+import gevent.event as _gevent_event
+import requests.exceptions as _requests_exceptions
+
+from geventhttpclient import errors as _errors
+from geventhttpclient import requests as _requests
+from tests.common import dead_port_url as _dead_port_url
+from tests.common import read_headers as _read_headers
+from tests.common import server as _server
+
+_MIRRORED_EXCEPTIONS = [
+    "RequestException",
+    "InvalidJSONError",
+    "JSONDecodeError",
+    "HTTPError",
+    "ConnectionError",
+    "SSLError",
+    "Timeout",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "TooManyRedirects",
+    "MissingSchema",
+    "InvalidSchema",
+    "InvalidURL",
+    "ChunkedEncodingError",
+    "ContentDecodingError",
+    "StreamConsumedError",
+    "UnrewindableBodyError",
+]
+
+
+@pytest.mark.parametrize("name", _MIRRORED_EXCEPTIONS)
+def test_exception_hierarchy_matches_requests(name):
+    ours = getattr(_requests, name)
+    theirs = getattr(_requests_exceptions, name)
+    assert {
+        other for other in _MIRRORED_EXCEPTIONS if issubclass(ours, getattr(_requests, other))
+    } == {
+        other
+        for other in _MIRRORED_EXCEPTIONS
+        if issubclass(theirs, getattr(_requests_exceptions, other))
+    }
+    for builtin in (OSError, ValueError, TypeError, json.JSONDecodeError):
+        assert issubclass(ours, builtin) or not issubclass(theirs, builtin)
+
+
+@_contextmanager
+def _silent_server():
+    """A server that accepts connections and never answers."""
+    release = _gevent_event.Event()
+    with _server(lambda sock, addr: release.wait(5)):
+        yield
+        release.set()
+
+
+def _redirect_loop_app(environ, start_response):
+    start_response("302 Found", [("Location", "/again")])
+    return [b""]
+
+
+def _temporary_redirect_app(environ, start_response):
+    environ["wsgi.input"].read()
+    start_response("307 Temporary Redirect", [("Location", "/again")])
+    return [b""]
+
+
+_TIMEOUTS = {"connection_timeout": 0.1, "network_timeout": 0.1, "max_retries": 1}
+_ConnectionError = _requests.ConnectionError
+
+
+@pytest.mark.parametrize(
+    ("serve", "session_kwargs", "method", "make_url", "kwargs", "expected", "bases", "causes"),
+    [
+        # default timeouts: Windows retries a connect to a closed port for
+        # about 2 s before it reports the refusal
+        (
+            _nullcontext,
+            {"max_retries": 0},
+            "GET",
+            _dead_port_url,
+            {},
+            _ConnectionError,
+            (),
+            (ConnectionRefusedError,),
+        ),
+        # the server never answers the TLS handshake
+        (
+            _silent_server,
+            _TIMEOUTS,
+            "GET",
+            lambda: f"https://127.0.0.1:{_LISTENER[1]}/",
+            {},
+            _requests.ConnectTimeout,
+            (_ConnectionError, _requests.Timeout),
+            (_errors.RetriesExceeded, _errors.ConnectTimeoutError),
+        ),
+        (
+            _silent_server,
+            _TIMEOUTS,
+            "GET",
+            lambda: _BASE,
+            {},
+            _requests.ReadTimeout,
+            (_requests.Timeout,),
+            (_errors.RetriesExceeded, TimeoutError),
+        ),
+        (
+            _silent_server,
+            _TIMEOUTS,
+            "POST",
+            lambda: _BASE,
+            {"data": b"a=1"},
+            _requests.ReadTimeout,
+            (_requests.Timeout,),
+            (_errors.RetriesExceeded, TimeoutError),
+        ),
+        (
+            lambda: _wsgiserver(_redirect_loop_app),
+            {"max_redirects": 2},
+            "GET",
+            lambda: _BASE,
+            {},
+            _requests.TooManyRedirects,
+            (),
+            (_errors.RetriesExceeded,),
+        ),
+        (
+            _nullcontext,
+            {},
+            "GET",
+            lambda: f"127.0.0.1:{_LISTENER[1]}/",
+            {},
+            _requests.MissingSchema,
+            (ValueError, _errors.MissingSchemeError),
+            (_errors.MissingSchemeError,),
+        ),
+        (
+            _nullcontext,
+            {},
+            "GET",
+            lambda: f"ftp://127.0.0.1:{_LISTENER[1]}/",
+            {},
+            _requests.InvalidSchema,
+            (ValueError, _errors.UnsupportedSchemeError),
+            (_errors.UnsupportedSchemeError,),
+        ),
+        (
+            _nullcontext,
+            {},
+            "GET",
+            lambda: "http://127.0.0.1:99999/",
+            {},
+            _requests.InvalidURL,
+            (ValueError, _errors.InvalidURL),
+            (_errors.InvalidURL,),
+        ),
+        (
+            lambda: _wsgiserver(_temporary_redirect_app),
+            {},
+            "POST",
+            lambda: _BASE,
+            {"data": iter([b"a=1"])},
+            _requests.UnrewindableBodyError,
+            (),
+            (_errors.UnrewoundBodyError,),
+        ),
+    ],
+    ids=[
+        "refused",
+        "connect-timeout",
+        "read-timeout-get",
+        "read-timeout-post",
+        "redirect-limit",
+        "missing-schema",
+        "invalid-schema",
+        "invalid-url",
+        "unrewindable-body",
+    ],
+)
+def test_engine_errors_are_translated(
+    serve, session_kwargs, method, make_url, kwargs, expected, bases, causes
+):
+    """The error of the engine is the __cause__, and the error of the last
+    attempt its ``original``. Like in requests, an error of the connection
+    carries the request, the redirect limit the last redirect response."""
+    url = make_url()
+    with (
+        serve(),
+        _Session(**session_kwargs) as session,
+        _gevent.Timeout(5),
+        pytest.raises(expected) as raised,
+    ):
+        session.request(method, url, **kwargs)
+    error = raised.value
+    assert type(error) is expected
+    assert all(isinstance(error, base) for base in (_requests.RequestException, OSError, *bases))
+    cause = error.__cause__
+    assert type(cause) is causes[0]
+    if len(causes) > 1:
+        assert type(cause.original) is causes[1]
+    if expected is _requests.TooManyRedirects:
+        assert error.response.status_code == 302
+        assert error.request is error.response.request
+    elif isinstance(error, (_ConnectionError, _requests.Timeout)):
+        assert error.request.url == url
+        assert error.response is None
+
+
+_JSON_BODY = b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nnot json"
+_GARBLED_GZIP_BODY = (
+    b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 9\r\n\r\nnot gzip!"
+)
+_TRUNCATED_BODY = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"
+
+
+def _answer(raw, stall=False):
+    """A server handler that answers every request with the raw response and
+    then closes the connection, or keeps it open without sending more."""
+    release = _gevent_event.Event()
+
+    def handler(sock, addr):
+        _read_headers(sock)
+        sock.sendall(raw)
+        if stall:
+            release.wait(5)
+
+    return handler, release
+
+
+def _content_after_iteration(response):
+    list(response.iter_content(3))
+    return response.content
+
+
+@pytest.mark.parametrize(
+    ("raw", "stall", "access", "expected", "bases", "cause"),
+    [
+        (
+            _JSON_BODY,
+            False,
+            lambda r: r.json(),
+            _requests.JSONDecodeError,
+            (_requests.InvalidJSONError, json.JSONDecodeError, ValueError),
+            json.JSONDecodeError,
+        ),
+        (
+            _JSON_BODY,
+            False,
+            _content_after_iteration,
+            _requests.StreamConsumedError,
+            (TypeError, RuntimeError, _errors.StreamConsumedError),
+            type(None),
+        ),
+        (
+            _GARBLED_GZIP_BODY,
+            False,
+            lambda r: r.text,
+            _requests.ContentDecodingError,
+            (ValueError, _errors.ContentDecodingError),
+            _zlib.error,
+        ),
+        (
+            _TRUNCATED_BODY,
+            False,
+            lambda r: list(r.iter_lines()),
+            _requests.ChunkedEncodingError,
+            (),
+            _errors.HTTPParseError,
+        ),
+        (
+            _TRUNCATED_BODY,
+            True,
+            lambda r: r.content,
+            _requests.ReadTimeout,
+            (_requests.Timeout,),
+            TimeoutError,
+        ),
+    ],
+    ids=["json-decode", "stream-consumed", "content-decoding", "broken-body", "read-timeout"],
+)
+def test_body_errors_are_translated(raw, stall, access, expected, bases, cause):
+    """The errors of the body accesses carry the response, and the request
+    from it."""
+    handler, release = _answer(raw, stall)
+    with _server(handler), _Session(network_timeout=0.1) as session, _gevent.Timeout(5):
+        response = session.get(_BASE)
+        with pytest.raises(expected) as raised:
+            access(response)
+        release.set()
+    error = raised.value
+    assert type(error) is expected
+    assert all(isinstance(error, base) for base in (_requests.RequestException, OSError, *bases))
+    assert type(error.__cause__) is cause
+    assert error.response is response
+    assert error.request is response.request

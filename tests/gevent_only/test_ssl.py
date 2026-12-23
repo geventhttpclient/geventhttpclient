@@ -4,7 +4,7 @@ from ssl import CertificateError
 import gevent
 import pytest
 
-from geventhttpclient import HTTPClient
+from geventhttpclient import HTTPClient, requests
 from tests.test_ssl import CERT, check_client_cert_required, simple_ssl_response, sslserver
 
 # Local SSL tests relying on the gevent SSL server. The client-side handshake
@@ -41,3 +41,23 @@ def test_verify_self_signed_fail(capsys):
     else:
         assert "ssl.SSLError" in captured
         assert "ALERT_UNKNOWN_CA" in captured
+
+
+def test_verify_self_signed_fail_raises_ssl_error_of_requests():
+    """The requests-compatible Session raises the SSLError of requests, a
+    ConnectionError, with the error of the handshake as its cause; a row of
+    test_requests.py::test_engine_errors_are_translated that needs a TLS
+    server."""
+    with sslserver(simple_ssl_response) as listener, requests.Session(max_retries=0) as session:
+        url = f"https://{listener[0]}:{listener[1]}/"
+        with pytest.raises(requests.SSLError) as raised:
+            session.get(url)
+    error = raised.value
+    assert type(error) is requests.SSLError
+    assert isinstance(error, requests.ConnectionError)
+    assert type(error.__cause__) is CertificateError
+    assert error.request.url == url
+    assert error.response is None
+    # let the server print its side of the broken handshake now, not into
+    # the output of the next test
+    gevent.sleep(0.01)

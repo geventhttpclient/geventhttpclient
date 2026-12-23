@@ -105,6 +105,26 @@ s.get("https://github.com").content
 A header whose value is `None` is left out, like in `requests`, and a `None` in the request headers
 also drops the session header of the same name, the default `User-Agent` included.
 
+Errors are raised as the exceptions of `requests`, from `geventhttpclient.requests`, with the same
+names and bases: `RequestException` (an `OSError`, with `.request` and `.response`),
+`ConnectionError`, `SSLError`, `Timeout`, `ConnectTimeout` (a `ConnectionError` and a `Timeout`),
+`ReadTimeout`, `TooManyRedirects`, `MissingSchema`, `InvalidSchema`, `InvalidURL`,
+`ChunkedEncodingError`, `ContentDecodingError`, `StreamConsumedError`, `UnrewindableBodyError` and
+`JSONDecodeError`. The error of the engine is the `__cause__`. A class for which the package has an
+exception of its own, like `ContentDecodingError` or `InvalidURL`, derives from that one too. An
+invalid argument, like a header value with a line break, raises a `ValueError` or `TypeError` as
+it is, and there is no `ProxyError`: a failed proxy tunnel raises a `RuntimeError`.
+
+```python
+from geventhttpclient.requests import ConnectionError, Session, Timeout
+
+with Session() as s:
+    try:
+        s.get("http://localhost:8080/")
+    except (ConnectionError, Timeout) as error:
+        print(error.request.url, error.__cause__)
+```
+
 ### httpx-compatible
 
 Same engine and gevent concurrency, with lower HTTP parsing overhead than the `httpx` default.
@@ -319,8 +339,9 @@ root as well:
   - `RetriesExceeded`, `BadStatusCode`, `EmptyResponse`, `UnrewoundBodyError`,
     `UnsupportedRedirectSchemeError`
 - `ContentDecodingError` (a `ValueError`): the body of a response cannot be decoded from its gzip,
-  deflate or br content coding; `geventhttpclient.httpx` raises `httpx.DecodingError`. A body with
-  an unknown content coding is not decoded, and comes back as received
+  deflate or br content coding; `geventhttpclient.httpx` raises `httpx.DecodingError` and
+  `geventhttpclient.requests` its `ContentDecodingError`. A body with an unknown content coding is
+  not decoded, and comes back as received
 - `StreamConsumedError` (a `RuntimeError`): an iterator already read the body of a response from
   the stream, without keeping it; read `.content` before iterating to iterate more than once. The
   requests-compatible `Session` raises a subclass that is a `TypeError` too, like in `requests`,
@@ -330,8 +351,9 @@ root as well:
 `from geventhttpclient import *`, so it does not shadow the builtin `ConnectionError`.
 
 The modules that defined them before, like `geventhttpclient.useragent`, still export them. The
-shims keep their stdlib-mirroring exceptions: `geventhttpclient.httpx` has the httpx hierarchy and
-`geventhttpclient.httplib` has `RemoteDisconnected`.
+shims keep their stdlib-mirroring exceptions: `geventhttpclient.requests` has the requests
+hierarchy, `geventhttpclient.httpx` the httpx hierarchy and `geventhttpclient.httplib` has
+`RemoteDisconnected`.
 
 ## Benchmarks
 

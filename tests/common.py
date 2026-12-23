@@ -307,6 +307,15 @@ def assert_pool_slot_is_free(client):
     assert pool._semaphore.counter == pool.size
 
 
+def dead_port_url():
+    """An http URL on a local port nothing listens on."""
+    probe = socket.socket()
+    probe.bind((TEST_HOST, 0))
+    dead_port = probe.getsockname()[1]
+    probe.close()
+    return f"http://{TEST_HOST}:{dead_port}/"
+
+
 def read_headers(sock):
     """Read from the socket until the end of the request headers. Returns all
     data received so far, which may include the start of the body."""
