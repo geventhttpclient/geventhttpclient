@@ -87,44 +87,56 @@ client.close()
 
 ### requests-compatible
 
-Covers basic HTTP usage including cookie management, form data and decoding of compressed bodies.
+`import geventhttpclient as requests` gives the top level of `requests`: `request`, `get`, `post`,
+`put`, `patch`, `delete`, `head`, `options`, `Session`, `session()`, `Response`, `codes`, the
+module `exceptions` and the exceptions `requests` exports at its top level, like
+`RequestException`, `ConnectionError`, `HTTPError` and `Timeout`. Code like the examples of the
+requests documentation runs unchanged:
 
 ```python
 import geventhttpclient as requests
 
-requests.get("https://github.com").text
-requests.post("http://httpbingo.org/post", data="asdfasd").json()
+try:
+    r = requests.get("https://httpbingo.org/status/404", timeout=5)
+    r.raise_for_status()
+except requests.exceptions.HTTPError as error:
+    print(error.response.status_code)
+except (requests.ConnectionError, requests.Timeout) as error:
+    print(error.request.url, error.__cause__)
 
-from geventhttpclient import Session
-
-s = Session()
-s.get("http://httpbingo.org/headers").json()
-s.get("https://github.com").content
+with requests.Session() as s:
+    s.get("https://httpbingo.org/headers").json()
 ```
 
-A header whose value is `None` is left out, like in `requests`, and a `None` in the request headers
-also drops the session header of the same name, the default `User-Agent` included.
+Like in `requests`, the body of a response is read at once unless `stream=True`, a request is not
+retried unless the `Session` gets `max_retries`, and a header whose value is `None` is left out; in
+the request headers it also drops the session header of the same name, the default `User-Agent`
+included. The exceptions, in `geventhttpclient.exceptions` and `geventhttpclient.requests`, have
+the names, bases and attributes of `requests.exceptions`. The error of the engine is the
+`__cause__`; a send timeout, `ConnectionError(('Connection aborted.', error))`, has it also in its
+args, where `requests` has a urllib3 error. A class for which the package has an exception of its
+own, like `ContentDecodingError`, `InvalidURL` or `ProxyError`, derives from that one too;
+`raise_for_status()` raises `HTTPError`, which is a `BadStatusCode`.
 
-Errors are raised as the exceptions of `requests`, from `geventhttpclient.requests`, with the same
-names and bases: `RequestException` (an `OSError`, with `.request` and `.response`),
-`ConnectionError`, `SSLError`, `Timeout`, `ConnectTimeout` (a `ConnectionError` and a `Timeout`),
-`ReadTimeout`, `TooManyRedirects`, `MissingSchema`, `InvalidSchema`, `InvalidURL`,
-`ChunkedEncodingError`, `ContentDecodingError`, `StreamConsumedError`, `UnrewindableBodyError`,
-`ProxyError` and `JSONDecodeError`; `raise_for_status()` raises `HTTPError`, which is a
-`BadStatusCode` too. The error of the engine is the `__cause__`. A class for which the package has
-an exception of its own, like `ContentDecodingError`, `InvalidURL` or `ProxyError`, derives from
-that one too. An invalid argument, like a header value with a line break, raises a `ValueError` or
-`TypeError` as it is.
+The deliberate differences:
 
-```python
-from geventhttpclient.requests import ConnectionError, Session, Timeout
-
-with Session() as s:
-    try:
-        s.get("http://localhost:8080/")
-    except (ConnectionError, Timeout) as error:
-        print(error.request.url, error.__cause__)
-```
+- `Request`, `PreparedRequest`, `Session.prepare_request()` and `Session.send()` do not exist: a
+  request is built and sent in one call. Neither do `requests.utils`, `adapters`, `packages`,
+  `cookies`, hooks, nor the exceptions `InvalidHeader`, `InvalidProxyURL` and `RetryError`.
+- A `Session` is configured in its constructor, like `UserAgent`: `connection_timeout`,
+  `network_timeout`, `max_retries`, `proxy_host`, `proxy_port`, `ssl_options`, `insecure`, ...
+  Its `request()` refuses `timeout`, `verify` and `cert` with a `ValueError`, and `cookies`,
+  `proxies` and `hooks` with a `NotImplementedError`. The functions like `get` take `timeout`.
+- Without a timeout, the timeouts of the `Session` apply instead of none.
+- `geventhttpclient.auth` has `BasicAuth`, not the classes of `requests.auth`; `auth` takes a
+  `BasicAuth` or a `(user, password)` tuple.
+- `Response` takes the response of the engine; it is not created empty.
+- `data` and `json` together raise a `ValueError`.
+- A timeout while the body is read raises `ReadTimeout`, not `ConnectionError`.
+  `ContentDecodingError` is a `ValueError`, not an error of urllib3. `StreamConsumedError` is a
+  `RuntimeError` too. A proxy that closes the connection without answering raises `ProxyError`.
+  The message of `ProxyError` is `('Unable to connect to proxy', OSError('Tunnel connection
+  failed: 403 Forbidden'))`, without the `Max retries exceeded` of urllib3 around it.
 
 ### httpx-compatible
 
@@ -347,8 +359,8 @@ root as well:
 - `ConnectTimeoutError` (a `TimeoutError`): connecting, including a proxy tunnel and the TLS
   handshake, timed out
 - `WriteTimeoutError` (a `TimeoutError`): sending the request, its body included, timed out;
-  `geventhttpclient.httpx` raises `httpx.WriteTimeout`, and the requests-compatible `Session` its
-  `ReadTimeout`, as requests has no class for it
+  `geventhttpclient.httpx` raises `httpx.WriteTimeout`, and the requests-compatible `Session`, like
+  requests, `ConnectionError(('Connection aborted.', error))`
 - `HostResolutionError` (a `socket.gaierror`): the host or the proxy resolved to no address; the
   requests-compatible `Session` raises its `ConnectionError`, `geventhttpclient.httpx` raises
   `httpx.ConnectError`, as for any failed name resolution
@@ -376,11 +388,13 @@ root as well:
   requests-compatible `Session` raises a subclass that is a `TypeError` too, like in `requests`,
   and `geventhttpclient.httpx` raises `httpx.StreamConsumed`
 
-`ConnectionError` is a deprecated alias of `RequestError`; it warns on use and is not part of
-`from geventhttpclient import *`, so it does not shadow the builtin `ConnectionError`.
+`geventhttpclient.ConnectionError` is the `ConnectionError` of requests. In
+`geventhttpclient.errors` and `geventhttpclient.useragent`, `ConnectionError` is a deprecated alias
+of `RequestError`; it warns on use and is not part of `import *`, so it does not shadow the builtin
+`ConnectionError`.
 
 The modules that defined them before, like `geventhttpclient.useragent`, still export them. The
-shims keep their stdlib-mirroring exceptions: `geventhttpclient.requests` has the requests
+shims keep their stdlib-mirroring exceptions: `geventhttpclient.exceptions` has the requests
 hierarchy, `geventhttpclient.httpx` the httpx hierarchy and `geventhttpclient.httplib` has
 `RemoteDisconnected`.
 
