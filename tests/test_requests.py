@@ -549,6 +549,15 @@ def test_response_cookies_collects_set_cookie():
     assert {cookie.name for cookie in response.cookies} == {"a", "b"}
 
 
+@pytest.mark.parametrize("client_class", [_Session, _httpx.Client])
+def test_session_keeps_the_given_cookiejar(client_class):
+    jar = _CookieJar()
+    with _wsgiserver_httpx(_shared_app), client_class(cookiejar=jar) as client:
+        client.get(f"{_BASE_HTTPX}/target")
+        assert client.cookiejar is jar
+    assert {cookie.name for cookie in jar} == {"a", "b"}
+
+
 def test_raise_for_status_attaches_response_and_request():
     with _wsgiserver_httpx(_shared_app), _Session() as session:
         response = session.get(f"{_BASE_HTTPX}/notfound")
