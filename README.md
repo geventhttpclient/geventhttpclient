@@ -79,7 +79,7 @@ client.close()
 
 | You currently use...                | Switch to                                                         | Effort                      |
 |-------------------------------------|-------------------------------------------------------------------|-----------------------------|
-| `requests`                          | [`import geventhttpclient as requests`](#requests-compatible)     | change one import           |
+| `requests`                          | [`from geventhttpclient import requests`](#requests-compatible)   | change one import           |
 | `httpx`                             | [`from geventhttpclient import httpx`](#httpx-compatible)         | change one import           |
 | `http.client`                       | [`geventhttpclient.httplib`](#httpclient--httplib)                | change one import           |
 | `httplib2`, `urllib.request`        | [`geventhttpclient.httplib.patch()`](#httplib2-and-urllib-monkey-patching) | one line, before the import |
@@ -87,14 +87,16 @@ client.close()
 
 ### requests-compatible
 
-`import geventhttpclient as requests` gives the top level of `requests`: `request`, `get`, `post`,
-`put`, `patch`, `delete`, `head`, `options`, `Session`, `session()`, `Response`, `codes`, the
-modules `exceptions` and `auth` (with `HTTPBasicAuth`) and the exceptions `requests` exports at its
-top level, like `RequestException`, `ConnectionError`, `HTTPError` and `Timeout`. Code like the
-examples of the requests documentation runs unchanged:
+`import geventhttpclient as requests` gives the essentials of `requests`: `Session`, `session()`
+and the request functions `request`, `get`, `post`, `put`, `patch`, `delete`, `head` and
+`options`. For the full API of `requests`, use `from geventhttpclient import requests`: it also has
+`Response`, `codes`, the modules `exceptions`, `status_codes`, `auth` (with `HTTPBasicAuth`),
+`api`, `models` and `sessions`, and the exceptions `requests` exports at its top level, like
+`RequestException`, `ConnectionError`, `HTTPError` and `Timeout`. Code like the examples of the
+requests documentation runs unchanged with it:
 
 ```python
-import geventhttpclient as requests
+from geventhttpclient import requests
 
 try:
     r = requests.get("https://httpbingo.org/status/404", timeout=5)
@@ -424,10 +426,10 @@ root as well:
   requests-compatible `Session` raises a subclass that is a `TypeError` too, like in `requests`,
   and `geventhttpclient.httpx` raises `httpx.StreamConsumed`
 
-`geventhttpclient.ConnectionError` is the `ConnectionError` of requests. In
-`geventhttpclient.errors` and `geventhttpclient.useragent`, `ConnectionError` is a deprecated alias
-of `RequestError`; it warns on use and is not part of `import *`, so it does not shadow the builtin
-`ConnectionError`.
+`geventhttpclient.requests.ConnectionError` is the `ConnectionError` of requests. In the package
+root, `geventhttpclient.errors` and `geventhttpclient.useragent`, `ConnectionError` is a deprecated
+alias of `RequestError`; it warns on use and is not part of `import *`, so it does not shadow the
+builtin `ConnectionError`.
 
 The modules that defined them before, like `geventhttpclient.useragent`, still export them. The
 shims keep their stdlib-mirroring exceptions: `geventhttpclient.requests.exceptions` has the

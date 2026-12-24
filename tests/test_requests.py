@@ -821,10 +821,7 @@ _NOT_PROVIDED_REQUESTS_NAMES = {
     "cookies": "the cookie jar of requests; Session keeps an http.cookiejar.CookieJar",
     "help": "the bug report information of requests",
     "hooks": "Session has no event hooks",
-    "models": "Response is at the top level; the module is geventhttpclient.requests.models",
     "packages": "the aliases of the vendored modules of requests, like urllib3",
-    "sessions": "Session and session are at the top level; the module is "
-    "geventhttpclient.requests.sessions",
     "structures": "CaseInsensitiveDict; the headers are a geventhttpclient.header.Headers",
     "utils": "the helper functions of requests",
 }
@@ -891,10 +888,10 @@ def _get_bases_in(cls, module, names):
 @pytest.mark.parametrize(
     ("theirs", "ours", "not_provided"),
     [
-        (_real_requests, _geventhttpclient, _NOT_PROVIDED_REQUESTS_NAMES),
+        (_real_requests, _requests, _NOT_PROVIDED_REQUESTS_NAMES),
         (_requests_exceptions, _exceptions, _NOT_PROVIDED_REQUESTS_EXCEPTIONS),
         (_requests_status_codes, _status_codes, {}),
-        (_real_requests_auth, _geventhttpclient.auth, _NOT_PROVIDED_REQUESTS_AUTH_NAMES),
+        (_real_requests_auth, _requests.auth, _NOT_PROVIDED_REQUESTS_AUTH_NAMES),
     ],
     ids=["root", "exceptions", "status_codes", "auth"],
 )
@@ -938,9 +935,10 @@ def _send_with_basic_auth_of_requests(username, password):
 
 def _send_with_basic_auth_of_geventhttpclient(username, password):
     """Return the Authorization header that a Session sends for
-    geventhttpclient.auth.HTTPBasicAuth, or the type of the error it raises."""
+    geventhttpclient.requests.auth.HTTPBasicAuth, or the type of the error it
+    raises."""
     try:
-        auth = _geventhttpclient.auth.HTTPBasicAuth(username, password)
+        auth = _requests.auth.HTTPBasicAuth(username, password)
     except UnicodeEncodeError as error:
         return type(error)
     with _header_echo_server() as received, _Session() as session:
@@ -962,8 +960,8 @@ _BASIC_AUTH_CREDENTIALS = {
     ids=list(_BASIC_AUTH_CREDENTIALS),
 )
 def test_http_basic_auth_sends_what_requests_sends(username, password):
-    """import geventhttpclient as requests; requests.auth.HTTPBasicAuth works
-    as auth, with the latin-1 encoding of requests."""
+    """from geventhttpclient import requests; requests.auth.HTTPBasicAuth
+    works as auth, with the latin-1 encoding of requests."""
     assert _send_with_basic_auth_of_geventhttpclient(
         username, password
     ) == _send_with_basic_auth_of_requests(username, password)
@@ -979,12 +977,61 @@ def test_http_basic_auth_sends_what_requests_sends(username, password):
     ids=[name for name in _BASIC_AUTH_CREDENTIALS if name != "beyond-latin-1"],
 )
 def test_http_basic_auth_has_the_attributes_of_requests(username, password):
-    ours = _geventhttpclient.auth.HTTPBasicAuth(username, password)
+    ours = _requests.auth.HTTPBasicAuth(username, password)
     theirs = _real_requests_auth.HTTPBasicAuth(username, password)
     assert (ours.username, ours.password) == (theirs.username, theirs.password)
     assert ours == theirs
     assert theirs == ours
     assert ours != _real_requests_auth.HTTPBasicAuth(username, b"other")
+
+
+# the names of requests that the package root has, for
+# "import geventhttpclient as requests"
+_ROOT_REQUESTS_NAMES = [
+    "Session",
+    "session",
+    "request",
+    "get",
+    "options",
+    "head",
+    "post",
+    "put",
+    "patch",
+    "delete",
+]
+# the names of requests that only geventhttpclient.requests has
+_NOT_AT_THE_ROOT = [
+    "Response",
+    "codes",
+    "status_codes",
+    "exceptions",
+    "ConnectTimeout",
+    "HTTPError",
+    "JSONDecodeError",
+    "ReadTimeout",
+    "RequestException",
+    "Timeout",
+    "TooManyRedirects",
+    "URLRequired",
+    "FileModeWarning",
+    "RequestsDependencyWarning",
+]
+
+
+def test_package_root_has_the_essentials_of_requests():
+    """import geventhttpclient as requests gives Session, session() and the
+    request functions of geventhttpclient.requests; the rest of requests,
+    like its exceptions, codes and auth, only geventhttpclient.requests has.
+    The root keeps the core: auth is geventhttpclient.auth, ConnectionError
+    the deprecated alias of RequestError."""
+    assert [name for name in _ROOT_REQUESTS_NAMES if name not in _geventhttpclient.__all__] == []
+    for name in _ROOT_REQUESTS_NAMES:
+        assert getattr(_geventhttpclient, name) is getattr(_requests, name), name
+    assert [name for name in _NOT_AT_THE_ROOT if hasattr(_geventhttpclient, name)] == []
+    assert _geventhttpclient.auth.__name__ == "geventhttpclient.auth"
+    assert _geventhttpclient.api is _released_api
+    with pytest.warns(DeprecationWarning):
+        assert _geventhttpclient.ConnectionError is _errors.RequestError
 
 
 @pytest.mark.parametrize("name", _exceptions.__all__)
@@ -1278,10 +1325,10 @@ def _docs_app(environ, start_response):
 
 
 def _get_like_the_requests_docs(url, **kwargs):
-    """The error handling of the requests documentation, with geventhttpclient
-    imported as requests. Returns the body, or the name of the except clause
-    that caught the error."""
-    import geventhttpclient as requests
+    """The error handling of the requests documentation, with the requests
+    interface of geventhttpclient, which has the exceptions. Returns the body,
+    or the name of the except clause that caught the error."""
+    from geventhttpclient import requests
 
     try:
         r = requests.get(url, **kwargs)
