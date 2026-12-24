@@ -23,12 +23,8 @@ from urllib.parse import urljoin
 from geventhttpclient import errors
 from geventhttpclient.auth import BasicAuth, resolve_auth
 from geventhttpclient.header import HeadersDataType, copy_headers
-from geventhttpclient.requests import (
-    RequestsResponse,
-    Session,
-    _copy_proxy_error_fields,
-    _is_redirect_limit,
-)
+from geventhttpclient.requests import RequestsResponse, Session
+from geventhttpclient.requests._translate import _copy_proxy_error_fields, _is_redirect_limit
 from geventhttpclient.url import URL, ParamsDataType
 from geventhttpclient.useragent import CompatRequest, FilesInput, Payload
 

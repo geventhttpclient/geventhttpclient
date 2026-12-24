@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from geventhttpclient import errors
 
 if TYPE_CHECKING:
-    from geventhttpclient.requests import RequestsResponse
+    from geventhttpclient.requests.models import RequestsResponse
     from geventhttpclient.useragent import CompatRequest
 
 __all__ = [

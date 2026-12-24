@@ -747,9 +747,10 @@ _NOT_PROVIDED_REQUESTS_NAMES = {
     "cookies": "the cookie jar of requests; Session keeps an http.cookiejar.CookieJar",
     "help": "the bug report information of requests",
     "hooks": "Session has no event hooks",
-    "models": "the module of Request and PreparedRequest; Response is at the top level",
+    "models": "Response is at the top level; the module is geventhttpclient.requests.models",
     "packages": "the aliases of the vendored modules of requests, like urllib3",
-    "sessions": "Session and session are at the top level",
+    "sessions": "Session and session are at the top level; the module is "
+    "geventhttpclient.requests.sessions",
     "structures": "CaseInsensitiveDict; the headers are a geventhttpclient.header.Headers",
     "utils": "the helper functions of requests",
 }
