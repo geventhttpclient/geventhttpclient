@@ -373,9 +373,10 @@ the `CONNECT` request opens the tunnel; any other answer raises `ProxyError`.
 ### TLS
 
 `insecure=True` (on `HTTPClient`, `UserAgent`, `HTTPClientPool` and the `Session` of the requests
-surface) switches off only the check of the host name. The certificate chain is still verified,
-against `ssl_options={"ca_certs": ...}` or the default CA bundle, so a self-signed certificate is
-refused unless it is in `ca_certs`.
+surface) switches off only the check of the host name. With the default context, the certificate
+chain is still verified, against `ssl_options={"ca_certs": ...}` or the default CA bundle, so a
+self-signed certificate is refused unless it is in `ca_certs`. With an `ssl_context_factory`, the
+context it returns decides whether the chain is verified.
 
 The name sent as SNI and checked against the certificate is `ssl_options["server_hostname"]`;
 without it, the host of the `Host` header given to `HTTPClient` when there is an
