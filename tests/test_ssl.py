@@ -1,9 +1,9 @@
 import http.client
 import os
+import re
 import ssl
 from contextlib import contextmanager
 from unittest import mock
-from unittest.mock import MagicMock, patch
 
 import dpkt.ssl
 import gevent.queue
@@ -21,6 +21,12 @@ from tests.common import LISTENER, stop_server
 BASEDIR = os.path.dirname(__file__)
 KEY = os.path.join(BASEDIR, "server.key")
 CERT = os.path.join(BASEDIR, "server.crt")
+# made with: cat server.key server.crt > server.pem
+KEY_AND_CERT = os.path.join(BASEDIR, "server.pem")
+# made with: openssl pkey -in server.key -aes256 -passout pass:geventhttpclient \
+#     -out server-encrypted.key
+ENCRYPTED_KEY = os.path.join(BASEDIR, "server-encrypted.key")
+ENCRYPTED_KEY_PASSWORD = "geventhttpclient"
 
 
 @contextmanager
@@ -266,27 +272,6 @@ def check_client_cert_required(client):
         assert socket._context.verify_mode == gevent.ssl.CERT_REQUIRED
 
 
-@patch("ssl.create_default_context")
-def test_ssl_context_cert_and_keyfile(mock_create_default_context):
-    mock_ssl_context = MagicMock()
-    mock_create_default_context.return_value = mock_ssl_context
-
-    ssl_options = {
-        "certfile": "/path/to/certfile.pem",
-        "keyfile": "/path/to/keyfile.pem",
-        "ca_certs": "/path/to/ca-certificates.crt",
-    }
-    http_client = HTTPClient(
-        "github.com", ssl_context_factory=ssl.create_default_context, ssl_options=ssl_options
-    )
-
-    mock_create_default_context.assert_called_once_with(cafile=ssl_options["ca_certs"])
-    mock_ssl_context.load_cert_chain.assert_called_once_with(
-        certfile=ssl_options["certfile"], keyfile=ssl_options["keyfile"]
-    )
-    assert isinstance(http_client, HTTPClient)
-
-
 @pytest.mark.network
 def test_client_ssl():
     client = HTTPClient("github.com", ssl=True)
@@ -422,6 +407,7 @@ def mtls_server():
             ctx.minimum_version = gevent.ssl.TLSVersion.TLSv1_2
             conn = gevent.ssl.SSLSocket(plain, server_side=True, _context=ctx)
             seen.put(conn.recv(1024))
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             conn.close()
         except Exception as exc:
             seen.put(exc)
@@ -474,3 +460,16 @@ def test_server_without_client_certificate_is_refused():
         conn.close()
         outcome = seen.get(timeout=10)
         assert isinstance(outcome, gevent.ssl.SSLError), outcome
+
+
+@pytest.mark.parametrize(
+    ("ssl_options", "message"),
+    [
+        ({"keyfile": KEY}, "'keyfile'] needs a certfile"),
+        ({"password": ENCRYPTED_KEY_PASSWORD}, "'password'] needs a certfile"),
+    ],
+    ids=["keyfile-alone", "password-alone"],
+)
+def test_ssl_options_are_refused(ssl_options, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        SSLConnectionPool("localhost", 443, "localhost", 443, ssl_options=ssl_options)

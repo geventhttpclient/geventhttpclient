@@ -299,6 +299,27 @@ class ConnectionPool:
         self._semaphore.release()
 
 
+def _load_client_certificate(
+    ssl_context: gevent.ssl.SSLContext, ssl_options: dict[str, Any]
+) -> None:
+    """Load the client certificate of ssl_options into ssl_context.
+
+    certfile may hold the private key too, then keyfile is left out; password
+    decrypts the key. A keyfile or password without a certfile is refused with
+    a ValueError.
+    """
+    if "certfile" not in ssl_options:
+        for key in ("keyfile", "password"):
+            if key in ssl_options:
+                raise ValueError(f"ssl_options[{key!r}] needs a certfile")
+        return
+    ssl_context.load_cert_chain(
+        certfile=ssl_options["certfile"],
+        keyfile=ssl_options.get("keyfile"),
+        password=ssl_options.get("password"),
+    )
+
+
 def init_ssl_context(
     ssl_context_factory: Callable[..., gevent.ssl.SSLContext],
     ca_certs: str | None,
@@ -326,10 +347,7 @@ def init_ssl_context(
     if check_hostname:
         ssl_context.verify_mode = gevent.ssl.CERT_REQUIRED
 
-    if "certfile" in ssl_options and "keyfile" in ssl_options:
-        ssl_context.load_cert_chain(
-            certfile=ssl_options["certfile"], keyfile=ssl_options["keyfile"]
-        )
+    _load_client_certificate(ssl_context, ssl_options)
 
     if "ciphers" in ssl_options:
         ssl_context.set_ciphers(ssl_options["ciphers"])

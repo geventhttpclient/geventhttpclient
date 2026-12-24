@@ -6,7 +6,17 @@ import pytest
 
 from geventhttpclient import HTTPClient, httpx, requests
 from tests.common import LISTENER
-from tests.test_ssl import CERT, check_client_cert_required, simple_ssl_response, sslserver
+from tests.test_ssl import (
+    CERT,
+    ENCRYPTED_KEY,
+    ENCRYPTED_KEY_PASSWORD,
+    KEY,
+    KEY_AND_CERT,
+    check_client_cert_required,
+    mtls_server,
+    simple_ssl_response,
+    sslserver,
+)
 
 # Local SSL tests relying on the gevent SSL server. The client-side handshake
 # on a stdlib SSLSocket (non-gevent mode) blocks the OS thread, so the
@@ -92,3 +102,26 @@ def test_httpx_verify_chooses_what_is_verified(verify, expected):
     with pytest.raises(httpx.ConnectError) as raised:
         _ssl_get(verify=verify)
     assert expected in raised.value.__cause__.verify_message
+
+
+@pytest.mark.parametrize(
+    "client_certificate",
+    [
+        {"certfile": CERT, "keyfile": KEY},
+        {"certfile": KEY_AND_CERT},
+        {"certfile": CERT, "keyfile": ENCRYPTED_KEY, "password": ENCRYPTED_KEY_PASSWORD},
+    ],
+    ids=["cert-and-key", "key-in-certfile", "encrypted-key"],
+)
+def test_client_certificate_of_ssl_options_reaches_the_server(client_certificate):
+    """certfile, with the key in it or in keyfile, and password present a client certificate."""
+    with mtls_server() as ((host, port), seen), gevent.Timeout(10):
+        client = HTTPClient(
+            host,
+            port,
+            ssl=True,
+            insecure=True,
+            ssl_options={"ca_certs": CERT, **client_certificate},
+        )
+        assert client.get("/").status_code == 200
+        assert b"GET / " in seen.get(timeout=10)
