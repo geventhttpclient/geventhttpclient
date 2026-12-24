@@ -25,8 +25,8 @@ requests.get("https://github.com").text
   request bodies from generators. Memory stays flat.
 - **Drop-in compatible.** Switch from `requests`, `httpx`, `http.client`, `httplib2` or `urllib` by
   changing an import or adding one patch line. See [Choose your interface](#choose-your-interface).
-- **Secure by default.** SSL verification using the `certifi` CA bundle (the same one `requests`
-  ships).
+- **Secure by default.** SSL verification against the CA file of the system, as OpenSSL finds it,
+  or the `certifi` CA bundle (the one `requests` ships) where the system has no CA file.
 - **Modern packaging.** Python 3.11-3.15, wheels for common platforms, fully type annotated
   (`py.typed`).
 
