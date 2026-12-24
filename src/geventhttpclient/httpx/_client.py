@@ -20,7 +20,7 @@ from geventhttpclient.httpx._config import (
     _get_verify_options,
 )
 from geventhttpclient.httpx._exceptions import _ENGINE_ERRORS, _raise_translated
-from geventhttpclient.httpx._models import Response, _RequestWithBody
+from geventhttpclient.httpx._models import Response
 from geventhttpclient.url import URL as _URL
 from geventhttpclient.url import ParamsDataType
 from geventhttpclient.useragent import FilesInput, Payload, UserAgent
@@ -88,7 +88,6 @@ class Client(UserAgent):
     """
 
     response_type = Response
-    request_type = _RequestWithBody
     session_params: ParamsDataType
     follow_redirects: bool
     base_url: str | None

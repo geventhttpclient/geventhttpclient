@@ -17,26 +17,13 @@ from geventhttpclient.httpx._exceptions import (
 )
 from geventhttpclient.httpx._status_codes import codes
 from geventhttpclient.response import HTTPSocketResponse
-from geventhttpclient.useragent import (
-    PERMANENT_REDIRECT_RESPONSE_CODES,
-    CompatRequest,
-    CompatResponse,
-    Payload,
-)
-
-
-class _RequestWithBody(CompatRequest):
-    """The request of an httpx response, with the ``body`` it had when the
-    httpx surface was built on the requests surface."""
-
-    @property
-    def body(self) -> Payload:
-        return self.payload
+from geventhttpclient.useragent import CompatRequest, CompatResponse
 
 
 class Response(CompatResponse):
     """httpx-flavored response: status predicates, httpx iterators and
-    an httpx-style ``raise_for_status``.
+    an httpx-style ``raise_for_status``. Like in httpx, a response is always
+    truthy, also for an error status.
 
     Unlike in httpx, there is no ``next_request``: the client cannot send a
     request built in advance, and the engine builds the request of a redirect
@@ -78,46 +65,15 @@ class Response(CompatResponse):
             "reason_phrase": self.reason_phrase.encode("latin-1"),
         }
 
-    # The names of requests.Response this response had when the httpx surface
-    # was built on the requests surface.
-
-    @property
-    def ok(self) -> bool:
-        return 100 <= self.status_code < 400
-
     def __bool__(self) -> bool:
-        """A Response is truthy when its status code is below 400."""
-        return self.ok
-
-    @property
-    def reason(self) -> str | None:
-        return self._response.status_message
-
-    @property
-    def is_permanent_redirect(self) -> bool:
-        """True if this Response is one of the permanent redirect codes (301 or 308)."""
-        return "location" in self.headers and self.status_code in PERMANENT_REDIRECT_RESPONSE_CODES
-
-    @property
-    def raw(self) -> HTTPSocketResponse:
-        return self.stream
-
-    def iter_content(
-        self,
-        chunk_size: int = 1,
-        decode_unicode: bool = False,
-    ) -> Iterator[bytes | str]:
-        """Iterate over the body in chunks of ``chunk_size`` bytes, like
-        ``requests.Response.iter_content``; with ``decode_unicode=True``
-        decoded with :attr:`encoding`."""
-        if decode_unicode:
-            return self._iter_content_decoded(chunk_size, self.encoding)
-        return self._iter_content_bytes(chunk_size)
+        """Return True, like httpx, whatever the status; bool() would
+        otherwise read the Content-Length through ``__len__``."""
+        return True
 
     @property
     def reason_phrase(self) -> str:
         """The reason phrase of the status line as received."""
-        return self.reason or ""
+        return self._response.status_message or ""
 
     @property
     def is_informational(self) -> bool:

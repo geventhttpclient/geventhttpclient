@@ -211,29 +211,44 @@ def _encoded_text_app(environ, start_response):
     return [encode(_TEXT.encode())]
 
 
-# each iterator, with what it yields joined into the text of the body
+@contextmanager
+def _stream_with_httpx(url):
+    with Client() as client, client.stream("GET", url) as response:
+        yield response
+
+
+@contextmanager
+def _stream_with_requests(url):
+    with requests.Session() as session, session.get(url, stream=True) as response:
+        yield response
+
+
+# each iterator, with the surface that streams the response and what the
+# iterator yields joined into the text of the body
 _ITERATORS = {
-    "iter_content": lambda r: b"".join(r.iter_content(3)).decode(),
-    "iter_content-decoded": lambda r: "".join(r.iter_content(3, decode_unicode=True)),
-    "iter_bytes": lambda r: b"".join(r.iter_bytes(3)).decode(),
-    "iter_text": lambda r: "".join(r.iter_text(3)),
-    "iter_lines": lambda r: "".join(line + "\n" for line in r.iter_lines()),
-    "iteration": lambda r: b"".join(r).decode(),
+    "requests-iter_content": (
+        _stream_with_requests,
+        lambda r: b"".join(r.iter_content(3)).decode(),
+    ),
+    "requests-iter_content-decoded": (
+        _stream_with_requests,
+        lambda r: "".join(r.iter_content(3, decode_unicode=True)),
+    ),
+    "iter_bytes": (_stream_with_httpx, lambda r: b"".join(r.iter_bytes(3)).decode()),
+    "iter_text": (_stream_with_httpx, lambda r: "".join(r.iter_text(3))),
+    "iter_lines": (_stream_with_httpx, lambda r: "".join(line + "\n" for line in r.iter_lines())),
+    "iteration": (_stream_with_httpx, lambda r: b"".join(r).decode()),
 }
 
 
 @pytest.mark.parametrize("content_first", [False, True], ids=["streamed", "after-content"])
 @pytest.mark.parametrize("encoding", list(_CONTENT_ENCODINGS))
-@pytest.mark.parametrize("iterate", list(_ITERATORS.values()), ids=list(_ITERATORS))
-def test_iterators_undo_the_content_encoding(iterate, encoding, content_first):
+@pytest.mark.parametrize(("stream", "iterate"), list(_ITERATORS.values()), ids=list(_ITERATORS))
+def test_iterators_undo_the_content_encoding(stream, iterate, encoding, content_first):
     """The same decoded body, or the body as received for an unknown coding,
     streamed chunk by chunk or served from the content, which lets the
     iterators run more than once."""
-    with (
-        wsgiserver(_encoded_text_app),
-        Client() as client,
-        client.stream("GET", f"{BASE}/{encoding}") as response,
-    ):
+    with wsgiserver(_encoded_text_app), stream(f"{BASE}/{encoding}") as response:
         if content_first:
             assert response.content == _TEXT.encode()
             assert iterate(response) == _TEXT
@@ -498,6 +513,13 @@ def _describe_response(response, status_error):
         "iter_text": list(response.iter_text(3)),
         "iter_lines": list(response.iter_lines()),
         "raise_for_status": raised,
+        "bool": bool(response),
+        "requests-names": [
+            name
+            for name in ("ok", "raw", "reason", "is_permanent_redirect", "iter_content")
+            if hasattr(response, name)
+        ],
+        "request-body": hasattr(response.request, "body"),
     }
 
 
