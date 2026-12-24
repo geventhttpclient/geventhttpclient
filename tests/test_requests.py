@@ -711,6 +711,52 @@ def test_headers_instance_together_with_json_and_auth(client_class):
     assert tenant_fields == [("X-Tenant", "a")]
 
 
+# the fields a json body and auth add, whose order is compared
+_JSON_AND_AUTH_FIELDS = ("content-type", "authorization")
+
+
+def _get_json_and_auth_order(names):
+    """Return the lowercased names of the fields of a json body and auth, in
+    the order of names."""
+    return [name.lower() for name in names if name.lower() in _JSON_AND_AUTH_FIELDS]
+
+
+def _get_json_and_auth_order_of_requests():
+    """Return the order of the fields of a json body and auth in requests."""
+    request = _real_requests.Request("POST", _BASE, json={"a": 1}, auth=("user", "pass"))
+    return _get_json_and_auth_order(request.prepare().headers)
+
+
+def _get_json_and_auth_order_of_httpx():
+    """Return the order of the fields of a json body and auth that httpx sends."""
+    sent = []
+
+    def handler(request):
+        sent.append(_get_json_and_auth_order(request.headers.keys()))
+        return _real_httpx.Response(200)
+
+    with _real_httpx.Client(transport=_real_httpx.MockTransport(handler)) as client:
+        client.post(_BASE, json={"a": 1}, auth=("user", "pass"))
+    return sent[0]
+
+
+@pytest.mark.parametrize(
+    ("client_class", "get_expected"),
+    [
+        (_Session, _get_json_and_auth_order_of_requests),
+        (_httpx.Client, _get_json_and_auth_order_of_httpx),
+    ],
+    ids=["requests", "httpx"],
+)
+def test_json_and_auth_fields_are_sent_in_the_order_of_the_library(client_class, get_expected):
+    """The Content-Type of a json body comes before the Authorization of
+    auth on the wire, like in requests and httpx."""
+    with _header_echo_server() as received, client_class() as client:
+        client.post(f"{_BASE}/", json={"a": 1}, auth=("user", "pass"))
+    names = [name for name, _ in received[0].fields]
+    assert _get_json_and_auth_order(names) == get_expected() == list(_JSON_AND_AUTH_FIELDS)
+
+
 def _get_authorization_of_requests(session_headers, request_headers, session_auth, request_auth):
     """Return the Authorization header that requests sends."""
     session = _real_requests.Session()
