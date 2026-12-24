@@ -1,8 +1,9 @@
 import base64
 import os
 import select
+import warnings
 from collections.abc import Callable
-from ssl import PROTOCOL_TLS_CLIENT, get_default_verify_paths
+from ssl import get_default_verify_paths
 from typing import Any, ClassVar, cast
 
 import gevent.queue
@@ -299,6 +300,63 @@ class ConnectionPool:
         self._semaphore.release()
 
 
+# The keys of ssl_options, documented at SSLConnectionPool
+_SSL_OPTION_KEYS = frozenset(
+    {
+        "ca_certs",
+        "certfile",
+        "keyfile",
+        "password",
+        "ciphers",
+        "options",
+        "verify_flags",
+        "server_hostname",
+    }
+)
+
+_VERIFY_ISSUE_URL = "https://github.com/geventhttpclient/geventhttpclient/issues/302"
+
+# The other arguments of ssl.wrap_socket, which older versions passed
+# ssl_options to: the value every connection gets, and where another one comes
+# from
+_WRAP_SOCKET_OPTIONS: dict[str, tuple[Callable[[gevent.ssl.SSLContext], object], str]] = {
+    "cert_reqs": (
+        lambda context: context.verify_mode,
+        f"the context of ssl_context_factory decides what is verified, see {_VERIFY_ISSUE_URL}",
+    ),
+    "ssl_version": (
+        lambda context: context.protocol,
+        "the context of ssl_context_factory decides the protocol",
+    ),
+    "server_side": (lambda context: False, ""),
+    "do_handshake_on_connect": (lambda context: True, ""),
+    "suppress_ragged_eofs": (lambda context: True, ""),
+}
+
+
+def _check_ssl_options(ssl_options: dict[str, Any], ssl_context: gevent.ssl.SSLContext) -> None:
+    """Refuse an unknown key of ssl_options with a ValueError, and warn about
+    an argument of ssl.wrap_socket whose value the connection does not get.
+    """
+    for key, value in ssl_options.items():
+        if key in _SSL_OPTION_KEYS:
+            continue
+        if key not in _WRAP_SOCKET_OPTIONS:
+            raise ValueError(
+                f"unknown key {key!r} in ssl_options, use {', '.join(sorted(_SSL_OPTION_KEYS))}"
+            )
+        get_applied_value, hint = _WRAP_SOCKET_OPTIONS[key]
+        applied_value = get_applied_value(ssl_context)
+        if value != applied_value:
+            # a UserWarning, as a DeprecationWarning is not shown by default
+            warnings.warn(
+                f"ssl_options[{key!r}]={value!r} is ignored, the connection uses "
+                f"{applied_value!r}" + (f"; {hint}" if hint else ""),
+                UserWarning,
+                stacklevel=2,
+            )
+
+
 def _load_client_certificate(
     ssl_context: gevent.ssl.SSLContext, ssl_options: dict[str, Any]
 ) -> None:
@@ -357,6 +415,7 @@ def init_ssl_context(
         if option in ssl_options:
             setattr(ssl_context, option, ssl_options[option])
 
+    _check_ssl_options(ssl_options, ssl_context)
     return ssl_context
 
 
@@ -365,16 +424,22 @@ class SSLConnectionPool(ConnectionPool):
 
     :param host: hostname
     :param port: port
-    :param ssl_options: additional SSL options such as certfile, keyfile,
-        ciphers, options and verify_flags
+    :param ssl_options: the TLS options, a dict with any of the keys
+        ``ca_certs`` (the CA bundle; the one of the system or of certifi by
+        default), ``certfile`` (the client certificate, with its key unless
+        ``keyfile`` is given), ``keyfile``, ``password`` (of the key),
+        ``ciphers``, ``options`` and ``verify_flags`` (set on the context) and
+        ``server_hostname`` (sent as SNI and checked against the
+        certificate). The other arguments of ``ssl.wrap_socket``, like
+        ``cert_reqs`` and ``ssl_version``, are accepted with the value the
+        connection gets anyway and are warned about as ignored with any other
+        value. Any other key raises a ValueError.
     :param ssl_context_factory: use `ssl.create_default_context` by default
         if provided. It must be a callable that returns a SSLContext.
     """
 
     default_options: ClassVar[dict[str, Any]] = {
         "ca_certs": _CA_CERTS,
-        "cert_reqs": gevent.ssl.CERT_REQUIRED,
-        "ssl_version": PROTOCOL_TLS_CLIENT,
     }
 
     def __init__(

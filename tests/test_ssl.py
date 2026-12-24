@@ -2,6 +2,7 @@ import http.client
 import os
 import re
 import ssl
+import warnings
 from contextlib import contextmanager
 from unittest import mock
 
@@ -467,9 +468,53 @@ def test_server_without_client_certificate_is_refused():
     [
         ({"keyfile": KEY}, "'keyfile'] needs a certfile"),
         ({"password": ENCRYPTED_KEY_PASSWORD}, "'password'] needs a certfile"),
+        ({"check_hostname": False}, "unknown key 'check_hostname' in ssl_options"),
     ],
-    ids=["keyfile-alone", "password-alone"],
+    ids=["keyfile-alone", "password-alone", "unknown-key"],
 )
 def test_ssl_options_are_refused(ssl_options, message):
     with pytest.raises(ValueError, match=re.escape(message)):
         SSLConnectionPool("localhost", 443, "localhost", 443, ssl_options=ssl_options)
+
+
+@pytest.mark.parametrize(
+    ("ssl_options", "message"),
+    [
+        ({"cert_reqs": ssl.CERT_REQUIRED}, None),
+        (
+            {"cert_reqs": ssl.CERT_NONE},
+            r"ssl_options\['cert_reqs'\]=.*CERT_NONE.* is ignored.*issues/302$",
+        ),
+        ({"ssl_version": ssl.PROTOCOL_TLS_CLIENT}, None),
+        (
+            {"ssl_version": ssl.PROTOCOL_TLS_SERVER},
+            r"ssl_options\['ssl_version'\]=.*TLS_SERVER.* is ignored",
+        ),
+        ({"server_side": False, "suppress_ragged_eofs": True}, None),
+        (
+            {"do_handshake_on_connect": False},
+            r"ssl_options\['do_handshake_on_connect'\]=False is ignored",
+        ),
+    ],
+    ids=[
+        "cert-reqs-applied",
+        "cert-reqs-ignored",
+        "ssl-version-applied",
+        "ssl-version-ignored",
+        "wrap-socket-defaults",
+        "do-handshake-ignored",
+    ],
+)
+def test_wrap_socket_options_are_accepted_or_reported(ssl_options, message):
+    """Older versions passed ssl_options to ssl.wrap_socket. An argument of it
+    is accepted with the value the connection gets anyway and reported as
+    ignored with any other value."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _pool_context(**ssl_options)
+    reported = [str(warning.message) for warning in caught if warning.category is UserWarning]
+    if message is None:
+        assert reported == []
+    else:
+        assert len(reported) == 1
+        assert re.match(message, reported[0]), reported[0]
