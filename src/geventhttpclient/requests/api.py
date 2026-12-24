@@ -10,8 +10,8 @@ Copyright of the original requests project:
 
 from typing import Any
 
-import geventhttpclient.requests
-from geventhttpclient.requests import RequestsResponse
+from geventhttpclient.requests.models import RequestsResponse
+from geventhttpclient.requests.sessions import Session
 from geventhttpclient.url import URL, ParamsDataType
 from geventhttpclient.useragent import Payload
 
@@ -61,7 +61,7 @@ def request(method: str, url: str | URL, **kw: Any) -> RequestsResponse:
     # avoid leaving sockets open which can trigger a ResourceWarning in some
     # cases, and look like a memory leak in others.
     session_timeouts = _get_session_timeouts(kw.pop("timeout", None))
-    with geventhttpclient.requests.Session(**session_timeouts) as session:
+    with Session(**session_timeouts) as session:
         return session.request(method=method, url=url, **kw)
 
 
