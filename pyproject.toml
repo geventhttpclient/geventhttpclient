@@ -122,8 +122,11 @@ addopts = "-p no:anyio"
 fix = false
 line-length = 100
 target-version = "py311"
-lint.extend-select = ["UP", "I", "W"]
-lint.ignore = ["F821", "E402"]
+lint.extend-select = ["UP", "I", "W", "C4", "B", "SIM", "PERF", "FURB", "RUF"]
+# SIM105: try/except/pass is cheaper than contextlib.suppress on the hot
+# paths that close a socket once per request, and reads as plainly elsewhere
+lint.ignore = ["SIM105"]
+
 [tool.mypy]
 python_version = "3.11"
 files = ["src"]
@@ -135,7 +138,9 @@ known-first-party = ["geventhttpclient", "tests"]
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]
-"tests/*" = ["B017", "RUF059", "S110", "BLE001", "DTZ005"]
+# Tests catch any error on purpose to hand it back from a server or client
+# greenlet, and check that a value is refused without pinning the error type.
+"tests/*" = ["B017", "BLE001", "S110"]
 
 [tool.codespell]
 ignore-regex = ".*codespell-ignore$"

@@ -120,7 +120,7 @@ def close_during_chunked_readline(sock, addr):
 
     for chunk in chunks:
         gevent.sleep(0.1)
-        sock.sendall((hex(len(chunk))[2:] + CRLF + chunk + CRLF).encode())
+        sock.sendall((f"{len(chunk):x}" + CRLF + chunk + CRLF).encode())
     sock.close()
 
 
@@ -149,7 +149,7 @@ def timeout_during_chunked_readline(sock, addr):
     ]
 
     for chunk in chunks:
-        sock.sendall((hex(len(chunk))[2:] + CRLF + chunk + CRLF).encode())
+        sock.sendall((f"{len(chunk):x}" + CRLF + chunk + CRLF).encode())
     gevent.sleep(2)
     sock.close()
 

@@ -249,7 +249,7 @@ class HTTPSocketResponse(HTTPResponse):
                     start = False
                 except gevent.socket.error as e:
                     if e.errno == errno.ECONNRESET and start:
-                        raise HTTPConnectionClosed("connection closed.")
+                        raise HTTPConnectionClosed("connection closed.") from e
                     raise
 
             if self.message_complete:

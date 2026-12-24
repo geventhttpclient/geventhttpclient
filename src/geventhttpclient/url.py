@@ -274,18 +274,18 @@ def encode_params(data: ParamsDataType | None) -> str | bytes:
         return data  # type: ignore[return-value]
     if not hasattr(data, "__iter__"):
         return data  # type: ignore[return-value]
-    result = []
+    result: list[tuple[Any, Any]] = []
     for k, vs in to_key_val_list(data):
         if isinstance(vs, (str, bytes)) or not hasattr(vs, "__iter__"):
             vs = [vs]
-        for v in vs:
-            if v is not None:
-                result.append(
-                    (
-                        k.encode("utf-8") if isinstance(k, str) else k,
-                        v.encode("utf-8") if isinstance(v, str) else v,
-                    )
-                )
+        result.extend(
+            (
+                k.encode("utf-8") if isinstance(k, str) else k,
+                v.encode("utf-8") if isinstance(v, str) else v,
+            )
+            for v in vs
+            if v is not None
+        )
     return urlparse.urlencode(result, doseq=True)
 
 
@@ -347,7 +347,7 @@ def unquote_unreserved(uri: str) -> str:
             try:
                 c = chr(int(h, 16))
             except ValueError:
-                raise InvalidURL(f"Invalid percent-escape sequence: '{h}'")
+                raise InvalidURL(f"Invalid percent-escape sequence: '{h}'") from None
 
             if c in UNRESERVED_SET:
                 parts[i] = c + parts[i][2:]

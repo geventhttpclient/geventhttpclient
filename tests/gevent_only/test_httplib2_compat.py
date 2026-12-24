@@ -26,7 +26,7 @@ def echo_handler(env, start_response):
         return []
     body = env["wsgi.input"].read() if env["REQUEST_METHOD"] == "POST" else b""
     start_response("200 OK", [("Content-Type", "text/plain")])
-    return [body if body else b"body of " + env["PATH_INFO"].encode()]
+    return [body or b"body of " + env["PATH_INFO"].encode()]
 
 
 def slow_echo_handler(env, start_response):
