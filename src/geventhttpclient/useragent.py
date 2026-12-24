@@ -3,11 +3,13 @@ import copy
 import errno
 import json as jsonlib
 import os
+import re
 import socket
 import ssl
 import time
 import urllib.request
 import zlib
+from codecs import getincrementaldecoder
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import timedelta
@@ -393,6 +395,58 @@ _STREAM_CONSUMED_MESSAGE = (
     "to iterate over it more than once, read .content before iterating"
 )
 
+# Split a Link header on commas that are not inside angle brackets. requests
+# uses the same shortcut; it is good enough for the headers servers actually
+# send, where link targets are always bracketed and relation attributes never
+# contain commas of their own.
+_LINK_HEADER_SPLIT = re.compile(r",\s*<")
+
+
+class _CookieHeadersInfo:
+    """The ``get_all()`` view http.cookiejar expects from a response's
+    ``info()``."""
+
+    def __init__(self, headers: Headers) -> None:
+        self._headers = headers
+
+    def get_all(self, name: str, default: list[str] | None = None) -> list[str] | None:
+        values = self._headers.get(name)
+        if values is None:
+            return default
+        if isinstance(values, str):
+            return [values]
+        return list(values)
+
+
+class _CookieJarResponse:
+    """http.client-like response view for ``CookieJar.extract_cookies``."""
+
+    def __init__(self, headers: Headers) -> None:
+        self._headers = headers
+
+    def info(self) -> _CookieHeadersInfo:
+        return _CookieHeadersInfo(self._headers)
+
+
+def _parse_link_header(value: str) -> list[dict[str, str]]:
+    """Parse a single Link header value into the list of links RFC 5988 describes."""
+    out: list[dict[str, str]] = []
+    if not value:
+        return out
+    for raw in _LINK_HEADER_SPLIT.split(value):
+        try:
+            url_part, params = raw.split(";", 1)
+        except ValueError:
+            url_part, params = raw, ""
+        link: dict[str, str] = {"url": url_part.strip(" <>\"'")}
+        for param in params.split(";"):
+            if "=" not in param:
+                continue
+            key, val = param.split("=", 1)
+            link[key.strip().lower()] = val.strip().strip("\"'")
+        out.append(link)
+    return out
+
 
 class CompatResponse:
     """Adapter for urllib3-style responses."""
@@ -481,6 +535,68 @@ class CompatResponse:
         """Adaption to http.client."""
         return self.headers
 
+    @property
+    def request(self) -> CompatRequest | None:
+        """The request this response answers."""
+        return self._request
+
+    @property
+    def url(self) -> str:
+        """The URL of the request this response answers."""
+        return self._request.url  # type: ignore[union-attr]
+
+    def close(self) -> None:
+        """Release the connection back to the pool. Alias for :meth:`release`."""
+        self.release()
+
+    def _get_charset(self) -> str | None:
+        """Return the character set declared in the Content-Type header, if any."""
+        content_type = self.headers.get("content-type")
+        if not content_type:
+            return None
+        # multiple Content-Type lines only happen for malformed responses,
+        # use the first one and narrow away the list branch mypy would complain
+        # about otherwise
+        header = content_type if isinstance(content_type, str) else content_type[0]
+        return parse_content_type_charset(header)
+
+    def _has_redirect_location(self) -> bool:
+        """Return True if this response is a well-formed HTTP redirect that
+        :meth:`UserAgent.urlopen` would have followed."""
+        return "location" in self.headers and self.status_code in REDIRECT_RESPONSE_CODES
+
+    @property
+    def links(self) -> dict[str, dict[str, str]]:
+        """The parsed ``Link`` header, keyed by the ``rel`` value of each link."""
+        out: dict[str, dict[str, str]] = {}
+        raw = self.headers.get("link")
+        if not raw:
+            return out
+        # ``headers.get`` joins duplicates into a single str; in the unlikely
+        # case of multiple Link header lines we still get a list back, narrow
+        # it here so the per-header parser only ever sees a str
+        headers_list: list[str]
+        if isinstance(raw, list):
+            headers_list = raw
+        else:
+            headers_list = [raw]
+        for header in headers_list:
+            for link in _parse_link_header(header):
+                key = link.get("rel") or link.get("url")
+                if key:
+                    out[key] = link
+        return out
+
+    @property
+    def cookies(self) -> CookieJar:
+        """The cookies set by this response (its Set-Cookie headers) as a
+        fresh ``http.cookiejar.CookieJar``."""
+        jar = CookieJar()
+        request = self._request
+        if request is not None:
+            jar.extract_cookies(_CookieJarResponse(self.headers), request)  # type: ignore[arg-type]
+        return jar
+
     def __iter__(self) -> Iterator[bytes]:
         """Iterate over the body with its Content-Encoding undone, block_size
         bytes at a time."""
@@ -537,6 +653,25 @@ class CompatResponse:
                 yield rest
         else:
             yield from _iter_slices(content, chunk_size)
+
+    def _iter_content_bytes(self, chunk_size: int) -> Iterator[bytes]:
+        """Iterate over the body with its Content-Encoding undone, see
+        :meth:`_iter_decoded`; a chunk_size below 1 counts as 1."""
+        return self._iter_decoded(max(int(chunk_size), 1))
+
+    def _iter_content_decoded(self, chunk_size: int, encoding: str | None) -> Iterator[str]:
+        """Iterate over the body with its Content-Encoding undone and decoded
+        to str with the charset ``encoding``, utf-8 if it is None.
+
+        An incremental decoder reassembles multibyte characters that straddle
+        chunk boundaries, the way requests does; undecodable bytes are
+        replaced, also an incomplete character at the end of the body.
+        """
+        decoder = getincrementaldecoder(encoding or "utf-8")(errors="replace")
+        for chunk in self._iter_decoded(max(int(chunk_size), 1)):
+            yield decoder.decode(chunk)
+        if rest := decoder.decode(b"", final=True):
+            yield rest
 
     def _read_raw_content(self) -> bytes:
         """The rest of the body as received, still content-encoded.
@@ -618,9 +753,15 @@ class CompatResponse:
             return self.content.decode(codec)
         return self.content
 
-    def json(self) -> Any:
-        # the decoded and cached content, not the raw stream
-        return jsonlib.loads(self.content)
+    def json(self, **kw: Any) -> Any:
+        """Decode the body as JSON, passing ``**kw`` on to ``json.loads``
+        (object_hook, parse_float, ...).
+
+        Reads the decoded and cached ``self.content``, not the raw stream.
+        ``json.loads`` auto-detects UTF-8/16/32, a charset declared in the
+        Content-Type is not applied.
+        """
+        return jsonlib.loads(self.content, **kw)
 
     # the stuff only for urllib3
 

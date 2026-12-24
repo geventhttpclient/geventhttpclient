@@ -93,7 +93,7 @@ class Response(RequestsResponse):
     @property
     def has_redirect_location(self) -> bool:
         """True for a redirect status with a Location header."""
-        return super().is_redirect
+        return self._has_redirect_location()
 
     @property
     def is_client_error(self) -> bool:
@@ -110,7 +110,7 @@ class Response(RequestsResponse):
     @property
     def charset_encoding(self) -> str | None:
         """The charset declared in the Content-Type header."""
-        return super().encoding
+        return self._get_charset()
 
     @property
     def encoding(self) -> str:
