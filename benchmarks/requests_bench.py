@@ -12,7 +12,7 @@ def main(n=1000, concurrency=10, url="http://127.0.0.1/"):
     client = requests.Session()
     group = gevent.pool.Pool(size=concurrency)
 
-    for i in range(5):
+    for _round in range(5):
         now = time.time()
         for _ in range(n):
             group.spawn(run, client)
