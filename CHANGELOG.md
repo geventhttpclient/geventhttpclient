@@ -3,26 +3,151 @@
 API changes, deprecations and notable fixes. CI and packaging noise is
 left out unless it affects users of the package.
 
-## 2.7.0 (2026-12-23)
+## 2.7.0 (2026-12-24)
 
 ### Added
 
+- `geventhttpclient.errors`, which holds all exceptions of the package; they are also exported from
+  the package root, and the old import paths still work
+- New exceptions: `ConnectTimeoutError`, `WriteTimeoutError`, `HostResolutionError`,
+  `PoolClosedError`, `ProxyError`, `TooManyRedirectsError`, `MissingSchemeError`,
+  `UnsupportedSchemeError`, `ContentDecodingError` and `StreamConsumedError`; the README says when
+  each is raised
+- `from geventhttpclient import requests` has the requests API: `Response`, `codes`, the request
+  functions, the exceptions of requests and the modules `exceptions`, `status_codes`, `api` and
+  `auth`, with `HTTPBasicAuth`
+- `geventhttpclient.session()`, and a `timeout` for the request functions like
+  `geventhttpclient.get()`: a number or a `(connect, read)` tuple, like in requests
+- `geventhttpclient.httpx` has `Timeout`, `codes`, `USE_CLIENT_DEFAULT` and the missing exception
+  classes of httpx. `httpx.Client` takes `cookies`, `verify`, `proxy`, `trust_env` and `headers`,
+  has `headers`, `cookies` and `params` attributes, and takes `auth` per request. `httpx.Response`
+  has `reason_phrase`, `is_closed`, `is_stream_consumed`, `default_encoding` and `extensions`
+- A `None` value in the `headers` of `HTTPClient` leaves out the default header of that name
 - `geventhttpclient.header.copy_headers()`, a case-insensitive copy of request headers
 
 ### Changed
 
+- `Session`, the request functions like `geventhttpclient.get()`, `httpx.Client` and the httpx
+  module functions no longer retry a request by default, like requests and httpx; before, an
+  idempotent request was sent up to 4 times. `Session(max_retries=...)` still retries, and
+  `UserAgent` keeps its default of 3 retries
+- `Session.request` reads the body unless `stream=True`, and the request methods of `httpx.Client`
+  read it unless `stream()` is used, like requests and httpx. Before, an unread response kept its
+  connection, and the next request to the same host could hang
+- The httpx module functions like `httpx.get()` follow redirects only with
+  `follow_redirects=True`, like httpx, and each call has a client and cookie jar of its own
+  instead of one shared by all calls
+- `Session`, the request functions and the body accesses of their responses raise the exceptions
+  of requests, from `geventhttpclient.requests.exceptions`, instead of engine errors like
+  `RetriesExceeded`, `TimeoutError`, `ConnectionRefusedError` or `HTTPParseError`. Code that
+  catches the engine errors around `Session` calls has to catch the requests classes; the engine
+  error is the `__cause__`
+- The httpx surface raises the exceptions of httpx, with the hierarchy of httpx: `ConnectTimeout`,
+  `ReadTimeout` or `WriteTimeout` for a timeout, `ConnectError` for a failed TLS handshake or name
+  resolution, `RemoteProtocolError` for a malformed or cut off response, also while the body is
+  read. Errors that do not come from the transport, like `KeyboardInterrupt` or a `ValueError`,
+  are no longer turned into `NetworkError`
+- `httpx.InvalidURL` is no longer an `httpx.HTTPError`, like in httpx, and a URL without a scheme
+  or with one other than `http` and `https` raises `httpx.UnsupportedProtocol`
+- `raise_for_status()` of the requests surface raises `HTTPError` with the message of requests; it
+  is still a `BadStatusCode`. `httpx.Response.raise_for_status()` raises for every status other
+  than 2xx, like httpx
+- `auth=`, of the request or else of the `Session` or `httpx.Client`, replaces an `Authorization`
+  header, like in requests and httpx; before, the header won
+- An unknown `ssl_options` key raises `ValueError` instead of being ignored. The keys that older
+  versions passed to `ssl.wrap_socket`, like `cert_reqs`, are still accepted, with a `UserWarning`
+  when their value is ignored
+- `iter_content()`, `httpx.Response.iter_bytes()` and iterating a `UserAgent` response return the
+  body with its gzip, deflate or br `Content-Encoding` undone, like requests and httpx;
+  `iter_raw()`, `num_bytes_downloaded` and `UserAgent.download()` keep the bytes as received
+- Reading the body of a response a second time from the stream, by iterating again or by
+  `.content` after an iteration, raises `StreamConsumedError` instead of returning nothing or the
+  rest of the body; `Session` responses raise a subclass that is also a `TypeError`, httpx
+  responses `httpx.StreamConsumed`. Read `.content` first to iterate more than once
+- `geventhttpclient.requests` and `geventhttpclient.httpx` are subpackages laid out like requests
+  and httpx. `import geventhttpclient as requests` gives `Session`, `session()` and the request
+  functions; use `from geventhttpclient import requests` for the whole requests API.
+  `geventhttpclient.api` stays importable
+- `useragent.ConnectionError` is renamed to `RequestError`, as the old name shadowed the builtin
+  `ConnectionError`
+- A URL without an `http` or `https` scheme or without a host raises `MissingSchemeError`,
+  `UnsupportedSchemeError` or `InvalidURL` before anything is sent, instead of going out as plain
+  HTTP or failing in the DNS lookup. `InvalidURL` is now a `ValueError`
+- A failed proxy tunnel raises `ProxyError` and a request on a closed client `PoolClosedError`,
+  both still a `RuntimeError`; a host without addresses raises `HostResolutionError`, a
+  `socket.gaierror` and no longer a `RuntimeError`
+- A corrupt or truncated gzip, deflate or br body raises `ContentDecodingError` (a `ValueError`)
+  instead of a `zlib.error` or `brotli.error`. A body with several content codings is decoded in
+  reverse order, and a body with an unknown coding comes back as received instead of raising
+- A 301 or 302 redirect keeps the method and body of the request unless it is a POST, as RFC 9110
+  says; requests and httpx turn every method into GET there
+- `data=` given as a mapping or a list of pairs is form-encoded like a dict; list values become
+  repeated fields, and fields whose value is `None` are left out
+- `httpx.Client` follows at most 20 redirects, like httpx, instead of 30, and its `timeout` also
+  applies to connecting
+- `httpx.Response` behaves like the one of httpx: `read()` returns the whole body, `.text` is
+  always a `str`, `iter_lines()` yields `str` and splits on all line breaks, `iter_bytes(n)` and
+  `iter_text(n)` yield chunks of exactly `n`, `is_redirect` is true for every 3xx, and `elapsed`
+  runs until the body is read or the response closed
+- A caller `Content-Length` that does not match the body, a `Transfer-Encoding` that does not end
+  in `chunked` or names it more than once, and `identity` within a list of codings raise
+  `ValueError` before anything is sent
+- `bytes` header values are sent decoded as latin-1 instead of as `b'...'`, and header values of
+  types other than `str`, `int` and `bytes` raise `TypeError`
 - `dict(headers)` and `{**headers}` of a `Headers` instance return the header values instead of
   the internally stored field and value tuples
 - `params` are part of `request.url` and `response.url`, like in `requests`. They therefore also
   show up in error messages and in the `debug_stream` output, which contain the URL
 - A request whose body can be read only once, like a generator or a pipe, is no longer sent again
-  once the body has started, neither on a retry nor on a 307/308 redirect. A file is sent again from
-  the position it was first sent from, and its `Content-Length` counts from that position
+  once the body has started, neither on a retry nor on a redirect that keeps the body. A file is
+  sent again from the position it was first sent from, and its `Content-Length` counts from there
 - `num_bytes_downloaded` of `geventhttpclient.httpx` responses counts the bytes as received, before
   decoding, for `.content` and all iterators
+- `httpx.Response` no longer has the names it inherited from the requests surface (`ok`, `reason`,
+  `raw`, `is_permanent_redirect`, `iter_content`, `request.body`), and it is always true in a
+  boolean context, like in httpx
+- The vendored llhttp parser is updated to 9.5.0; it accepts tabs around `Transfer-Encoding` and
+  keeps a `Connection: close` after whitespace
+- macOS is not tested in CI at the moment; macOS wheels are still built
+
+### Deprecated
+
+- `ConnectionError` in `geventhttpclient`, `geventhttpclient.errors` and
+  `geventhttpclient.useragent`, an alias of `RequestError` that warns on use
 
 ### Fixed
 
+- `HTTPClientPool`, and so `UserAgent` and the surfaces on top of it, could send an `https://`
+  request over the plain-text connection of an `http://` URL to the same host and port
+- A header value whose `str()` contains CR or LF no longer bypasses the header injection check
+- List and tuple bodies, pipes, sockets and text-mode files are sent chunked, text as UTF-8,
+  instead of failing or going out without framing; a mapping body raises `TypeError`
+- A file body is sent only up to its announced length, and an empty one of POST, PUT or PATCH gets
+  `Content-Length: 0`
+- `ssl_options={"certfile": ...}` without `keyfile` was ignored; the certificate chain is now
+  loaded, and `ssl_options["password"]` decrypts an encrypted key
+- With an `ssl_context_factory`, the SNI name is taken from a `Host` header in any letter case and
+  without its port, and a `TypeError` inside the factory is no longer swallowed
+- A caller's `gevent.Timeout` propagates from `UserAgent` at once instead of being retried, and a
+  non-idempotent request is no longer retried after a timeout while reading the body
+- After an interim response like `103 Early Hints`, the final response is read in full instead of
+  coming back empty or cut short
+- Data after a complete response or a body sent to a HEAD request no longer replace the response;
+  the connection is closed, and data after the response raises `HTTPProtocolViolationError`
+- A connection whose server answered `Expect: 100-continue` with a final status is closed instead
+  of being reused, which made the next request hang
+- Requests on a closed `HTTPClient`, also those waiting for a connection, fail at once instead of
+  hanging
+- `read(-1)` no longer drops the last byte, and `read()` of a response whose connection was
+  released early raises `HTTPConnectionClosed` instead of returning a partial body
+- The iterators of a response yield the body after `.content` was read, instead of nothing, and
+  text iterators decode compressed bodies; a text body cut inside a character ends with U+FFFD
+- `Session(cookiejar=jar)` keeps an empty jar instead of replacing it
+- `headers={"User-Agent": None}` on a `Session` or a request removes the default User-Agent
+- Any 2xx answer of a proxy to `CONNECT` opens the tunnel, as RFC 9110 says, not only 200
+- The `httplib` shim keeps connections alive, raises `RemoteDisconnected` when the server closes
+  before answering, returns the reason phrase from `reason`, reads lines and has `readlines()`
+  like `http.client`, no longer discards the body on `flush()`, and supports `CONNECT` tunnels
 - A retried or redirected request sends its whole body again, instead of a truncated or empty one
 - The connection pool slot is released when sending a request fails, also on an error of the body
   iterable, a `gevent.Timeout` or a killed greenlet; before, the pool ran dry and requests hung
@@ -31,8 +156,7 @@ left out unless it affects users of the package.
 - `httplib2.Http` gives a client back to its pool after a failed request, instead of hanging once
   as many requests failed as it has clients, and `close()` returns and keeps it usable
 - Headers given as a `Headers` instance together with `auth` or `json` are no longer sent twice,
-  once with the field name as value; an `authorization` header in any case wins over the auth of
-  the session
+  once with the field name as value
 - Empty `params` no longer append a `&` to the query, `bytes` params work, and the params of a
   `URL` object are no longer dropped
 - The responses in `history` keep the URL and request they belong to, instead of the ones of the
@@ -46,6 +170,11 @@ left out unless it affects users of the package.
 - Connections with file descriptors above 1023 are reused instead of being dropped as dead
 - A retried resumed download no longer duplicates data in the file, and `download()` raises
   `RetriesExceeded` instead of `UnboundLocalError` when all attempts fail
+
+### Removed
+
+- `geventhttpclient.httpx.URL`, which was the `URL` class of the engine, not that of httpx; use
+  `geventhttpclient.URL`
 
 ## 2.6.3 (2026-12-20)
 
