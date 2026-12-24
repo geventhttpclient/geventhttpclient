@@ -433,8 +433,12 @@ def _describe_response(response, status_error):
                 "is_server_error",
                 "is_error",
                 "charset_encoding",
+                "default_encoding",
                 "encoding",
                 "text",
+                "is_closed",
+                "is_stream_consumed",
+                "extensions",
             )
         },
         "read": [response.read(), response.read()],
@@ -461,6 +465,71 @@ def test_response_matches_httpx(status, fields, body):
         extensions={"reason_phrase": reason_phrase.encode(), "http_version": b"HTTP/1.1"},
     )
     assert ours == _describe_response(theirs, httpx_library.HTTPStatusError)
+
+
+_STREAMED_BODY = b"0123456789"
+
+# each access to a streamed response
+_STREAM_ACCESSES = {
+    "unread": lambda response: None,
+    "iter_raw-partial": lambda response: next(response.iter_raw(1)),
+    "iter_bytes-complete": lambda response: list(response.iter_bytes()),
+    "read": lambda response: response.read(),
+    "close": lambda response: response.close(),
+}
+
+
+def _describe_stream_state(response):
+    """Return what the httpx API tells about the state of a streamed response."""
+    return {"is_closed": response.is_closed, "is_stream_consumed": response.is_stream_consumed}
+
+
+def _open_httpx_stream(body):
+    """Return the context of a streamed httpx response with body, from a
+    transport that keeps the body unread."""
+
+    def handler(request):
+        return httpx_library.Response(200, stream=httpx_library.ByteStream(body))
+
+    client = httpx_library.Client(transport=httpx_library.MockTransport(handler))
+    return client.stream("GET", BASE)
+
+
+@pytest.mark.parametrize("access", list(_STREAM_ACCESSES.values()), ids=list(_STREAM_ACCESSES))
+def test_stream_state_matches_httpx(access):
+    """A streamed response is closed and its stream consumed when httpx says
+    so: reading the body to its end closes it."""
+    handler, _ = answering_handler(
+        b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(_STREAMED_BODY) + _STREAMED_BODY
+    )
+    with (
+        server(handler),
+        Client() as client,
+        gevent.Timeout(3),
+        client.stream("GET", BASE) as response,
+    ):
+        access(response)
+        ours = _describe_stream_state(response)
+    with _open_httpx_stream(_STREAMED_BODY) as response:
+        access(response)
+        theirs = _describe_stream_state(response)
+    assert ours == theirs
+
+
+@pytest.mark.parametrize(
+    "default_encoding",
+    ["utf-8", "latin-1", lambda content: "latin-1"],
+    ids=["utf-8", "latin-1", "function"],
+)
+def test_default_encoding_matches_httpx(default_encoding):
+    """The default encoding decodes a body whose Content-Type names no charset."""
+    body = "\u00fc".encode("latin-1")
+    handler, _ = answering_handler(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n" + body)
+    with server(handler), Client() as client, gevent.Timeout(3):
+        response = client.get(BASE)
+    response.default_encoding = default_encoding
+    theirs = httpx_library.Response(200, content=body, default_encoding=default_encoding)
+    assert (response.encoding, response.text) == (theirs.encoding, theirs.text)
 
 
 def test_setting_the_encoding_after_the_text_raises():

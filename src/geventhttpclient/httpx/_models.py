@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import codecs
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, nullcontext
+from typing import Any
 
 from geventhttpclient.httpx._exceptions import (
     _ENGINE_ERRORS,
@@ -15,11 +16,18 @@ from geventhttpclient.httpx._exceptions import (
 )
 from geventhttpclient.httpx._status_codes import codes
 from geventhttpclient.requests import RequestsResponse
+from geventhttpclient.response import HTTPSocketResponse
+from geventhttpclient.useragent import CompatRequest
 
 
 class Response(RequestsResponse):
     """httpx-flavored response: status predicates, httpx iterators and
-    an httpx-style ``raise_for_status``."""
+    an httpx-style ``raise_for_status``.
+
+    Unlike in httpx, there is no ``next_request``: the client cannot send a
+    request built in advance, and the engine builds the request of a redirect
+    only when it follows it.
+    """
 
     _num_bytes_downloaded = 0
     # the encoding set by the caller, which wins over the Content-Type header
@@ -27,6 +35,32 @@ class Response(RequestsResponse):
     _text: str
     stream_consumed_error = StreamConsumed
     content_decoding_error = DecodingError
+
+    #: True once the response is closed, which reading the body to its end
+    #: does too, like in httpx.
+    is_closed = False
+    #: The encoding of the text when the Content-Type header names none that
+    #: Python knows: a codec name, or a function that returns one for the
+    #: content, like in httpx.
+    default_encoding: str | Callable[[bytes], str] = "utf-8"
+    #: What the transport of httpx reports about the response and the engine
+    #: knows too: ``http_version`` and ``reason_phrase`` as bytes; there is no
+    #: ``network_stream``.
+    extensions: dict[str, Any]
+
+    def __init__(
+        self,
+        ghc_response: HTTPSocketResponse,
+        request: CompatRequest | None = None,
+        sent_request: str | None = None,
+    ) -> None:
+        super().__init__(ghc_response, request, sent_request)
+        # the parser decodes the reason phrase as latin-1, which encodes back
+        # to the bytes received
+        self.extensions = {
+            "http_version": self.http_version.encode("ascii"),
+            "reason_phrase": self.reason_phrase.encode("latin-1"),
+        }
 
     def _translating_errors(self) -> AbstractContextManager[None]:
         """Raise the errors of a body access as they are: _read_body() and
@@ -78,12 +112,17 @@ class Response(RequestsResponse):
     def encoding(self) -> str:
         """The encoding of ``.text`` and the text iterators: the one set on
         the response, else the charset of the Content-Type header if Python
-        knows it, else utf-8, like the default of httpx."""
+        knows it, else :attr:`default_encoding`, like httpx; a function there
+        is applied once the content is read, before that it is utf-8."""
         if self._set_encoding is not None:
             return self._set_encoding
         charset = self.charset_encoding
         if charset is not None and _is_known_encoding(charset):
             return charset
+        if isinstance(self.default_encoding, str):
+            return self.default_encoding
+        if hasattr(self, "_cached_content"):
+            return self.default_encoding(self._cached_content)
         return "utf-8"
 
     @encoding.setter
@@ -110,9 +149,22 @@ class Response(RequestsResponse):
     def num_bytes_downloaded(self) -> int:
         return self._num_bytes_downloaded
 
+    @property
+    def is_stream_consumed(self) -> bool:
+        """True once the body was read from the stream, by ``read()``,
+        ``.content`` or an iterator, like in httpx."""
+        return self._is_stream_consumed
+
+    def release(self) -> None:
+        """Release the connection and mark the response closed, like closing
+        a response in httpx."""
+        self.is_closed = True
+        super().release()
+
     # every body access goes through _read_body() or readline(), so counting
     # and translating the errors there covers read(), .content and all
-    # iterators; the count is in received (still encoded) bytes like httpx
+    # iterators; the count is in received (still encoded) bytes like httpx.
+    # Like in httpx, reading the body to its end closes the response.
 
     def _read_body(self, n: int | None = None) -> bytes:
         try:
@@ -120,6 +172,8 @@ class Response(RequestsResponse):
         except _ENGINE_ERRORS as error:
             _raise_translated(error, self.request, is_body_access=True)
         self._num_bytes_downloaded += len(data)
+        if n is None or not data:
+            self.release()
         return data
 
     def readline(self) -> bytes:
@@ -128,6 +182,8 @@ class Response(RequestsResponse):
         except _ENGINE_ERRORS as error:
             _raise_translated(error, self.request, is_body_access=True)
         self._num_bytes_downloaded += len(data)
+        if not data:
+            self.release()
         return data
 
     def read(self) -> bytes:  # type: ignore[override]  # httpx reads the whole body

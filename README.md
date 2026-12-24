@@ -174,6 +174,8 @@ Deliberate differences, as the engine cannot support them:
   `Proxy`, `create_ssl_context` and `main`. `Client` takes no `cert`, `http1`, `http2`, `mounts`,
   `transport`, `limits`, `event_hooks` or `default_encoding` and has no `build_request` and `send`;
   a request takes no `extensions`. Other keyword arguments of `Client` are options of the engine.
+  `Response` has no `next_request`, as there is no `send`, and its `extensions` hold
+  `http_version` and `reason_phrase`, no `network_stream`.
 - `Response.url` is a `str`, `Response.headers` the `Headers` of the engine (a repeated field is a
   list), `Response.cookies` a `CookieJar`, `Response.request` the request of the engine, and
   `elapsed` the time until the response head.
