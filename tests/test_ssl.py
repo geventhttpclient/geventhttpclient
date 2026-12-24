@@ -118,12 +118,18 @@ def test_implicit_sni_from_header_in_ssl(client_args, expected_sni):
     assert sent_sni == expected_sni
 
 
-def test_explicit_sni_in_ssl():
+@pytest.mark.parametrize(
+    "server_hostname",
+    # None is allowed without the check of the host name, and sends no SNI
+    ["test_sni", None],
+    ids=["name", "none-unchecked"],
+)
+def test_explicit_sni_in_ssl(server_hostname):
     server_host, server_port, sent_sni = _get_sni_sent_from_client(
-        ssl_options={"server_hostname": "test_sni"},
+        ssl_options={"server_hostname": server_hostname},
         headers={"host": "ololo_special_host"},
     )
-    assert sent_sni == "test_sni"
+    assert sent_sni == server_hostname
 
 
 def _get_sni_sent_from_client(**additional_client_args):
@@ -485,8 +491,17 @@ def test_server_without_client_certificate_is_refused():
             {"certfile": os.path.join(BASEDIR, "missing.pem"), "cert_file": CERT},
             "unknown key 'cert_file' in ssl_options",
         ),
+        ({"server_hostname": None}, "ssl_options['server_hostname'] is None, but the host"),
+        ({"server_hostname": ""}, "ssl_options['server_hostname'] is empty"),
     ],
-    ids=["keyfile-alone", "password-alone", "unknown-key", "unknown-key-before-certfile"],
+    ids=[
+        "keyfile-alone",
+        "password-alone",
+        "unknown-key",
+        "unknown-key-before-certfile",
+        "server-hostname-none-checked",
+        "server-hostname-empty",
+    ],
 )
 def test_ssl_options_are_refused(ssl_options, message):
     with pytest.raises(ValueError, match=re.escape(message)):

@@ -375,6 +375,24 @@ def _check_ssl_option_keys(ssl_options: dict[str, Any]) -> None:
             )
 
 
+def _check_server_hostname(ssl_options: dict[str, Any], check_hostname: bool) -> None:
+    """Refuse an explicit server_hostname that no connection could use with a
+    ValueError: an empty one, or None while the host name is checked.
+
+    None without the check of the host name sends no SNI.
+    """
+    if "server_hostname" not in ssl_options:
+        return
+    server_hostname = ssl_options["server_hostname"]
+    if server_hostname == "":
+        raise ValueError("ssl_options['server_hostname'] is empty")
+    if server_hostname is None and check_hostname:
+        raise ValueError(
+            "ssl_options['server_hostname'] is None, but the host name is checked; "
+            "give a host name, or switch the check off with insecure=True"
+        )
+
+
 def _warn_about_ignored_ssl_options(
     ssl_options: dict[str, Any], ssl_context: gevent.ssl.SSLContext
 ) -> None:
@@ -451,6 +469,7 @@ def init_ssl_context(
     """
     ssl_options = ssl_options or {}
     _check_ssl_option_keys(ssl_options)
+    _check_server_hostname(ssl_options, check_hostname)
 
     ssl_context = _create_ssl_context(ssl_context_factory, ca_certs)
 
@@ -483,7 +502,7 @@ class SSLConnectionPool(ConnectionPool):
         ``keyfile`` is given), ``keyfile``, ``password`` (of the key),
         ``ciphers``, ``options`` and ``verify_flags`` (set on the context) and
         ``server_hostname`` (sent as SNI and checked against the
-        certificate). The other arguments of ``ssl.wrap_socket``, like
+        certificate; None sends no SNI and needs ``insecure=True``). The other arguments of ``ssl.wrap_socket``, like
         ``cert_reqs`` and ``ssl_version``, are accepted with the value the
         connection gets anyway and are warned about as ignored with any other
         value. Any other key raises a ValueError.
