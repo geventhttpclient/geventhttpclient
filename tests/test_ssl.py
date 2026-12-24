@@ -486,6 +486,7 @@ def test_ssl_options_are_refused(ssl_options, message):
             r"ssl_options\['cert_reqs'\]=.*CERT_NONE.* is ignored.*issues/302$",
         ),
         ({"ssl_version": ssl.PROTOCOL_TLS_CLIENT}, None),
+        ({"ssl_version": ssl.PROTOCOL_SSLv23}, None),
         (
             {"ssl_version": ssl.PROTOCOL_TLS_SERVER},
             r"ssl_options\['ssl_version'\]=.*TLS_SERVER.* is ignored",
@@ -500,6 +501,7 @@ def test_ssl_options_are_refused(ssl_options, message):
         "cert-reqs-applied",
         "cert-reqs-ignored",
         "ssl-version-applied",
+        "ssl-version-sslv23",
         "ssl-version-ignored",
         "wrap-socket-defaults",
         "do-handshake-ignored",

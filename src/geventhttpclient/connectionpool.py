@@ -317,21 +317,33 @@ _SSL_OPTION_KEYS = frozenset(
 
 _VERIFY_ISSUE_URL = "https://github.com/geventhttpclient/geventhttpclient/issues/302"
 
+# On the client side, PROTOCOL_TLS, also named PROTOCOL_SSLv23 and the
+# ssl_version of older versions, negotiates like PROTOCOL_TLS_CLIENT
+_CLIENT_PROTOCOLS = (gevent.ssl.PROTOCOL_TLS_CLIENT, gevent.ssl.PROTOCOL_TLS)
+
+
+def _get_protocols(context: gevent.ssl.SSLContext) -> tuple[object, ...]:
+    """Return the ssl_version values that negotiate like the protocol of
+    context, that protocol first."""
+    if context.protocol in _CLIENT_PROTOCOLS:
+        return (context.protocol, *_CLIENT_PROTOCOLS)
+    return (context.protocol,)
+
+
 # The other arguments of ssl.wrap_socket, which older versions passed
-# ssl_options to: the value every connection gets, and where another one comes
-# from
-_WRAP_SOCKET_OPTIONS: dict[str, tuple[Callable[[gevent.ssl.SSLContext], object], str]] = {
+# ssl_options to: the values that change nothing, the value the connection gets
+# first, and where another value comes from
+_WRAP_SOCKET_OPTIONS: dict[
+    str, tuple[Callable[[gevent.ssl.SSLContext], tuple[object, ...]], str]
+] = {
     "cert_reqs": (
-        lambda context: context.verify_mode,
+        lambda context: (context.verify_mode,),
         f"the context of ssl_context_factory decides what is verified, see {_VERIFY_ISSUE_URL}",
     ),
-    "ssl_version": (
-        lambda context: context.protocol,
-        "the context of ssl_context_factory decides the protocol",
-    ),
-    "server_side": (lambda context: False, ""),
-    "do_handshake_on_connect": (lambda context: True, ""),
-    "suppress_ragged_eofs": (lambda context: True, ""),
+    "ssl_version": (_get_protocols, "the context of ssl_context_factory decides the protocol"),
+    "server_side": (lambda context: (False,), ""),
+    "do_handshake_on_connect": (lambda context: (True,), ""),
+    "suppress_ragged_eofs": (lambda context: (True,), ""),
 }
 
 
@@ -346,13 +358,13 @@ def _check_ssl_options(ssl_options: dict[str, Any], ssl_context: gevent.ssl.SSLC
             raise ValueError(
                 f"unknown key {key!r} in ssl_options, use {', '.join(sorted(_SSL_OPTION_KEYS))}"
             )
-        get_applied_value, hint = _WRAP_SOCKET_OPTIONS[key]
-        applied_value = get_applied_value(ssl_context)
-        if value != applied_value:
+        get_applied_values, hint = _WRAP_SOCKET_OPTIONS[key]
+        applied_values = get_applied_values(ssl_context)
+        if value not in applied_values:
             # a UserWarning, as a DeprecationWarning is not shown by default
             warnings.warn(
                 f"ssl_options[{key!r}]={value!r} is ignored, the connection uses "
-                f"{applied_value!r}" + (f"; {hint}" if hint else ""),
+                f"{applied_values[0]!r}" + (f"; {hint}" if hint else ""),
                 UserWarning,
                 stacklevel=2,
             )
