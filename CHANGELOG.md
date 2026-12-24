@@ -14,7 +14,10 @@ left out unless it affects users of the package.
   `http2` extra: `pip install "geventhttpclient[http2]"`. ALPN picks
   the protocol, HTTP/1.1 fallback is automatic; h2 transport errors
   raise `HTTP2Error`, a subclass of the built-in `ConnectionError`,
-  and timeouts `HTTP2TimeoutError`, which is a `TimeoutError` too
+  and timeouts `HTTP2TimeoutError`, which is a `TimeoutError` too.
+  The requests-compatible `Session` raises its `ConnectionError` and
+  `ReadTimeout` for them, `geventhttpclient.httpx` raises
+  `RemoteProtocolError` and `ReadTimeout`
 
 ## 2.7.0 (2026-12-24)
 

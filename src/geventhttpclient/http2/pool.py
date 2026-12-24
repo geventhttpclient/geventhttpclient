@@ -25,6 +25,7 @@ import gevent.socket
 import gevent.ssl
 
 from geventhttpclient.connectionpool import SSLConnectionPool, init_ssl_context
+from geventhttpclient.errors import PoolClosedError
 from geventhttpclient.http2.errors import HTTP2ConnectionPoolError, HTTP2NotNegotiatedError
 from geventhttpclient.http2.session import HTTP2Session
 
@@ -110,10 +111,11 @@ class HTTP2ConnectionPool:
         streams in flight still complete.
 
         Raises :exc:`HTTP2NotNegotiatedError` if the server speaks
-        HTTP/1.1 only.
+        HTTP/1.1 only, and :exc:`PoolClosedError`, like the HTTP/1.1
+        pool, once the pool is closed.
         """
         if self._closed:
-            raise HTTP2ConnectionPoolError("pool closed")
+            raise PoolClosedError("HTTP/2 connection pool closed")
 
         key = _PoolKey(scheme=scheme, host=host, port=port)
         session = self._sessions.get(key)
@@ -125,7 +127,7 @@ class HTTP2ConnectionPool:
         with self._lock:
             if self._closed:
                 # Closed while this greenlet waited for the lock.
-                raise HTTP2ConnectionPoolError("pool closed")
+                raise PoolClosedError("HTTP/2 connection pool closed")
             session = self._sessions.get(key)
             if session is not None:
                 if session.is_usable:

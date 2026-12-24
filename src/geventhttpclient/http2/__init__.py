@@ -12,8 +12,8 @@ Public API:
 
 * :class:`HTTP2Error`, :class:`HTTP2TimeoutError`,
   :class:`HTTP2WireError`, :class:`HTTP2ConnectionPoolError` --
-  failure types, all ``ConnectionError`` subclasses. Available without
-  ngh2.
+  failure types, all subclasses of the builtin ``ConnectionError``.
+  Available without ngh2.
 * :class:`HTTP2ConnectionPool` -- multiplexed session manager.
 * :class:`HTTP2Session`, :class:`HTTP2ResponseHandle`,
   :class:`HTTP2Wire` -- socket pump plus per-stream handles.

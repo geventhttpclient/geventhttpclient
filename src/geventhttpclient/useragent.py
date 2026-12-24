@@ -24,6 +24,7 @@ from geventhttpclient.client import (
     HTTPClient,
     HTTPClientPool,
     _get_body_position,
+    _read_whole_body,
     _rewind_body,
     is_idempotent,
 )
@@ -1192,34 +1193,9 @@ class UserAgent:
         If the peer does not negotiate ``h2`` via ALPN, the request
         falls back to HTTP/1.1.
         """
-        payload = request.payload
-        # Match the HTTP/1.1 path's payload normalisation in
-        # :func:`_make_request`: ``str`` and ``dict`` are converted to
-        # ``bytes`` (with a matching Content-Type header the caller
-        # already set via ``_make_request``). Iterables are buffered
-        # into a single ``bytes`` so the h2 client sends a single
-        # DATA frame instead of a stream.
-        body: bytes | None = None
-        if isinstance(payload, (bytes, bytearray, memoryview)):
-            body = bytes(payload)
-        elif isinstance(payload, str):
-            body = payload.encode("utf-8")
-        elif isinstance(payload, (Mapping, list, tuple)):
-            # form data, encoded like in :func:`_make_request`
-            body = cast(str, encode_params(payload)).encode()
-        elif payload is not None and hasattr(payload, "read"):
-            # Before the iterable case: a file is iterable as well, but
-            # line by line, and in text mode with translated newlines.
-            content = payload.read()
-            body = content.encode("utf-8") if isinstance(content, str) else bytes(content)
-        elif isinstance(payload, Iterable):
-            buf = bytearray()
-            for chunk in payload:
-                if isinstance(chunk, str):
-                    buf.extend(chunk.encode("utf-8"))
-                else:
-                    buf.extend(chunk)
-            body = bytes(buf)
+        # _make_request already normalised mappings and strings into bytes;
+        # the rest is buffered into the bytes the HTTP/1.1 path would send
+        body = _read_whole_body(request.payload, client.block_size)  # type: ignore[arg-type]
         # The pool's network timeout bounds the time without progress,
         # as the socket timeout does on the HTTP/1.1 path; a response
         # that keeps arriving may take as long as it needs.

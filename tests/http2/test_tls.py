@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from geventhttpclient import HTTPClient, Session
+from geventhttpclient import HTTPClient, Session, requests
 from geventhttpclient.http2.session import HTTP2ResponseHandle
 
 from .servers import CERT_FILE, H1OnlyTestServer, H2TestServer
@@ -143,8 +143,9 @@ def test_session_accepts_trusted_certificate(h2_server: H2TestServer) -> None:
 def test_session_rejects_untrusted_certificate(h2_server: H2TestServer) -> None:
     # By address: where ``localhost`` resolves to ``::1`` first, the
     # refused connection there would be the error reported.
-    with Session(http2=True) as session, pytest.raises(ssl.SSLCertVerificationError):
+    with Session(http2=True) as session, pytest.raises(requests.exceptions.SSLError) as excinfo:
         session.get(f"https://127.0.0.1:{h2_server.port}/")
+    assert type(excinfo.value.__cause__) is ssl.SSLCertVerificationError
 
 
 def test_proxied_client_stays_on_http1() -> None:

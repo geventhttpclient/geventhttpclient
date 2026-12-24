@@ -1,8 +1,11 @@
 """HTTP/2 transport error hierarchy.
 
-Every h2-specific failure is a :class:`ConnectionError`, so
-``except ConnectionError`` catches HTTP/2 the same way it catches
-HTTP/1.1.
+Every h2-specific failure is a builtin :class:`ConnectionError`, an
+:class:`OSError` like a refused or a reset connection on HTTP/1.1, and
+not a :class:`geventhttpclient.errors.RequestError`. The requests-like
+surface raises its ``ConnectionError`` for an :class:`HTTP2Error`, the
+httpx-like surface ``RemoteProtocolError``; an :class:`HTTP2TimeoutError`
+is a ``ReadTimeout`` on both.
 
 This module does not import the optional ``ngh2`` backend, so the
 classes are available to the HTTP/1.1 code paths without it.
@@ -62,7 +65,8 @@ class HTTP2TimeoutError(HTTP2Error, TimeoutError):
 
 
 class HTTP2ConnectionPoolError(ConnectionError):
-    """Raised when a session cannot be opened or the pool is closed."""
+    """Raised when a session cannot be opened. A closed pool raises
+    :class:`geventhttpclient.errors.PoolClosedError`, as on HTTP/1.1."""
 
 
 class HTTP2NotNegotiatedError(HTTP2ConnectionPoolError):

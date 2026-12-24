@@ -10,7 +10,8 @@ over a network boundary.
 
 import pytest
 
-from geventhttpclient.http2.pool import HTTP2ConnectionPool, HTTP2ConnectionPoolError
+from geventhttpclient.errors import PoolClosedError
+from geventhttpclient.http2.pool import HTTP2ConnectionPool
 
 from .test_session import FakeSocket
 
@@ -72,7 +73,7 @@ def test_close_after_use() -> None:
 def test_get_session_after_close_raises() -> None:
     pool = HTTP2ConnectionPool(insecure=True)
     pool.close()
-    with pytest.raises(HTTP2ConnectionPoolError, match="pool closed"):
+    with pytest.raises(PoolClosedError, match="pool closed"):
         pool.get_session("example.com", 443)
 
 

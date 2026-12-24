@@ -19,13 +19,15 @@ The tests verify:
 * A non-TLS scheme does not enter the h2 path.
 """
 
+import gzip
 import io
 
 import gevent
 import pytest
 
-from geventhttpclient import Session, httpx
-from geventhttpclient.http2.errors import HTTP2TimeoutError
+from geventhttpclient import Session, httpx, requests
+from geventhttpclient.errors import PoolClosedError, StreamConsumedError
+from geventhttpclient.http2.errors import HTTP2Error, HTTP2TimeoutError
 from geventhttpclient.useragent import BadStatusCode, RetriesExceeded, UserAgent
 
 from .servers import H2ServerConfig, H2TestServer
@@ -132,7 +134,7 @@ def test_two_requests_share_one_session(_ua_server) -> None:
     assert r2.status_code == 200
     # The pool should have exactly one h2 session cached for the
     # host:port pair.
-    client = ua.clientpool.clients[("127.0.0.1", port)]  # type: ignore[attr-defined]
+    client = ua.clientpool.get_client(f"https://127.0.0.1:{port}/")
     h2_pool = client._h2_pool
     assert h2_pool is not None
     assert len(h2_pool._sessions) == 1
@@ -264,30 +266,130 @@ def test_redirect_and_cookies_on_http2(status_server) -> None:
         assert response.text == "status page, cookie=seen=yes"
 
 
-def test_file_payload_is_sent_unchanged() -> None:
-    """A file object is read as a whole. Iterating it instead would go
-    line by line, and in text mode drop the carriage returns."""
+def _make_positioned_file() -> io.BytesIO:
+    payload = io.BytesIO(b"skip" + _PAYLOAD_BYTES)
+    payload.seek(4)
+    return payload
+
+
+_PAYLOAD_BYTES = b"first\r\nsecond\r\n"
+
+
+@pytest.mark.parametrize(
+    "make_payload",
+    [
+        lambda: io.StringIO(_PAYLOAD_BYTES.decode()),
+        lambda: io.BytesIO(_PAYLOAD_BYTES),
+        _make_positioned_file,
+        lambda: (part for part in ["first\r\n", b"second\r\n"]),
+    ],
+    ids=["text-file", "binary-file", "binary-file-at-position", "generator"],
+)
+def test_payload_is_sent_as_on_http1(make_payload) -> None:
+    """The body is buffered into the bytes HTTP/1.1 sends: a file is read
+    from its position as a whole, not iterated line by line, which in text
+    mode would drop the carriage returns."""
     received: list[bytes] = []
 
     def handler(method, path, headers, body):
         received.append(body)
         return {"status": 200, "headers": [], "body": b""}
 
-    content = "first\r\nsecond\r\n"
     with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
         ua = UserAgent(http2=True, insecure=True)
         try:
-            ua.urlopen(
-                f"https://127.0.0.1:{server.port}/", method="POST", payload=io.StringIO(content)
-            )
-            ua.urlopen(
-                f"https://127.0.0.1:{server.port}/",
-                method="POST",
-                payload=io.BytesIO(content.encode()),
-            )
+            ua.urlopen(f"https://127.0.0.1:{server.port}/", method="POST", payload=make_payload())
         finally:
             ua.close()
-    assert received == [content.encode(), content.encode()]
+    assert received == [_PAYLOAD_BYTES]
+
+
+def _gzip_body(method: str, path: str, headers, body: bytes) -> dict[str, object]:
+    return {
+        "status": 200,
+        "headers": [("content-encoding", "gzip")],
+        "body": gzip.compress(b"decoded body"),
+    }
+
+
+@pytest.mark.parametrize(
+    "consume",
+    [
+        lambda response: response.content,
+        lambda response: b"".join(response),
+        lambda response: b"".join(response.iter_content(4)),
+    ],
+    ids=["content", "iteration", "iter-content"],
+)
+def test_body_is_decoded_on_http2(consume) -> None:
+    with (
+        H2TestServer(config=H2ServerConfig(handler=_gzip_body)) as server,
+        Session(http2=True, insecure=True) as session,
+    ):
+        response = session.get(f"https://127.0.0.1:{server.port}/", stream=True)
+        assert consume(response) == b"decoded body"
+
+
+def test_second_iteration_raises_stream_consumed_error_on_http2() -> None:
+    with (
+        H2TestServer(config=H2ServerConfig(handler=_gzip_body)) as server,
+        Session(http2=True, insecure=True) as session,
+    ):
+        response = session.get(f"https://127.0.0.1:{server.port}/", stream=True)
+        assert b"".join(response.iter_content(4)) == b"decoded body"
+        with pytest.raises(StreamConsumedError):
+            list(response.iter_content(4))
+
+
+def _reset_stream(method: str, path: str, headers, body: bytes) -> dict[str, object]:
+    return {"reset": 0x2}  # INTERNAL_ERROR, not a refused stream that is sent again
+
+
+def _answer_late(method: str, path: str, headers, body: bytes) -> dict[str, object]:
+    gevent.sleep(0.6)
+    return {"status": 200, "headers": [], "body": b""}
+
+
+@pytest.mark.parametrize(
+    ("client_class", "handler", "expected", "cause"),
+    [
+        (Session, _reset_stream, requests.ConnectionError, HTTP2Error),
+        (httpx.Client, _reset_stream, httpx.RemoteProtocolError, HTTP2Error),
+        # a timeout is retried, as on HTTP/1.1, up to max_retries=0
+        (Session, _answer_late, requests.ReadTimeout, RetriesExceeded),
+        (httpx.Client, _answer_late, httpx.ReadTimeout, RetriesExceeded),
+    ],
+    ids=["requests-reset", "httpx-reset", "requests-timeout", "httpx-timeout"],
+)
+def test_http2_errors_are_translated(client_class, handler, expected, cause) -> None:
+    """The error of the engine is the __cause__."""
+    with (
+        H2TestServer(config=H2ServerConfig(handler=handler)) as server,
+        client_class(http2=True, insecure=True, network_timeout=0.2) as client,
+        gevent.Timeout(5),
+        pytest.raises(expected) as raised,
+    ):
+        client.get(f"https://127.0.0.1:{server.port}/")
+    assert type(raised.value) is expected
+    assert type(raised.value.__cause__) is cause
+
+
+@pytest.mark.parametrize(
+    ("client_class", "expected"),
+    [(Session, requests.ConnectionError), (httpx.Client, PoolClosedError)],
+    ids=["requests", "httpx"],
+)
+def test_closed_http2_pool_raises_pool_closed_error(status_server, client_class, expected):
+    """As on HTTP/1.1: httpx raises the RuntimeError of a closed client,
+    requests a ConnectionError."""
+    with client_class(http2=True, insecure=True) as client:
+        client.clientpool.get_client(status_server).close()
+        with pytest.raises(expected) as raised:
+            client.get(f"{status_server}/200")
+    error = raised.value
+    assert type(error) is expected
+    pool_closed = error if expected is PoolClosedError else error.__cause__
+    assert type(pool_closed) is PoolClosedError
 
 
 def test_timeout_is_retried_like_an_http1_socket_timeout() -> None:

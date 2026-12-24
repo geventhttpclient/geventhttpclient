@@ -253,9 +253,13 @@ with Session(http2=True) as s:
 
 The client then advertises ALPN `h2` and `http/1.1`, multiplexes requests over one connection when
 the server picks `h2`, and falls back to HTTP/1.1 transparently when it does not. Failures on the
-h2 path raise `HTTP2Error`, a subclass of the built-in `ConnectionError`, so
-`except ConnectionError` keeps catching both protocols; a timeout is an `HTTP2TimeoutError`, which
-is a `TimeoutError` as well. Without ngh2, `http2=True` raises an `ImportError`.
+h2 path, like a stream reset by the server or a lost connection, raise `HTTP2Error` from
+`geventhttpclient.http2`, a subclass of the built-in `ConnectionError` like a reset connection on
+HTTP/1.1; a timeout is an `HTTP2TimeoutError`, which is a `TimeoutError` as well. The
+requests-compatible `Session` raises its `ConnectionError` and `ReadTimeout` for them,
+`geventhttpclient.httpx` raises `httpx.RemoteProtocolError` and `httpx.ReadTimeout`, like httpx.
+Connecting and the TLS handshake fail as on HTTP/1.1. Without ngh2, `http2=True` raises an
+`ImportError`.
 
 Certificates are verified as for HTTP/1.1, and `insecure`, `ssl_options` and `ssl_context_factory`
 apply to both protocols. An `ssl_context_factory` has to return a new context on every call, as

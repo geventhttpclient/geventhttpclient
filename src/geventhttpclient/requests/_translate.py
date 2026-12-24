@@ -56,7 +56,8 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[RequestException]], ...] = (
     # like the ClosedPoolError of urllib3 in requests
     (errors.PoolClosedError, ConnectionError),
     # a broken response; the builtin ConnectionError, like a refused or a
-    # reset connection; a failed name resolution, HostResolutionError included
+    # reset connection, or an HTTP2Error; a failed name resolution,
+    # HostResolutionError included
     (errors.HTTPParseError, ConnectionError),
     (OSError, ConnectionError),
 )

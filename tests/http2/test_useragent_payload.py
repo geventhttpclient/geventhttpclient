@@ -11,9 +11,12 @@ without an explicit per-request timeout -- the pool's network_timeout
 is used as the default.
 """
 
+import builtins
+
 import pytest
 
-from geventhttpclient.http2.errors import HTTP2Error
+from geventhttpclient import errors
+from geventhttpclient.http2.errors import HTTP2Error, HTTP2TimeoutError
 from geventhttpclient.useragent import (
     UserAgent,
     _make_request,
@@ -73,27 +76,15 @@ def test_request_without_timeout_uses_pool_default() -> None:
         ua.close()
 
 
-# HTTP/2 transport failures surface as ``HTTP2Error`` which
-# subclasses the stdlib ``OSError`` so the existing h1 ``ConnectionError``
-# catches them transitively (both inherit from ``OSError``).
+# HTTP/2 transport failures surface as ``HTTP2Error``, a builtin
+# ``ConnectionError`` like a reset connection on HTTP/1.1.
 
 
-def test_http2_error_is_os_error_subclass() -> None:
-    # ``HTTP2Error`` inherits from the stdlib ``OSError`` so a
-    # caller using ``except OSError`` catches h2 transport
-    # failures uniformly. ``useragent.BadStatusCode`` is a sibling
-    # type (a project-local exception class), so we only verify
-    # ``HTTP2Error`` here.
-    assert issubclass(HTTP2Error, OSError)
-    # Project-local ``ConnectionError`` exists; we do *not* depend
-    # on inheritance from it -- the connection hierarchy is split
-    # between this class and useragent-side BadStatusCode.
-    from geventhttpclient.useragent import ConnectionError as UAConnectionError
-
-    # Smoke: the useragent-side ``ConnectionError`` is a class with
-    # a different shape (``url`` attribute, etc.) than ``OSError``;
-    # we just confirm both names are accessible without conflict.
-    assert UAConnectionError.__name__ == "ConnectionError"
+@pytest.mark.parametrize("error_class", [HTTP2Error, HTTP2TimeoutError])
+def test_http2_error_is_a_builtin_connection_error(error_class) -> None:
+    assert issubclass(error_class, builtins.ConnectionError)
+    # the transport errors are no errors of UserAgent, which carry the URL
+    assert not issubclass(error_class, errors.RequestError)
 
 
 def test_connection_failure_surfaces_as_connection_error() -> None:

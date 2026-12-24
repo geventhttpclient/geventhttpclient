@@ -8,6 +8,7 @@ import ssl
 from typing import TYPE_CHECKING, NoReturn
 
 from geventhttpclient import errors
+from geventhttpclient.http2.errors import HTTP2Error
 from geventhttpclient.useragent import CompatRequest
 
 if TYPE_CHECKING:
@@ -190,6 +191,9 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
     (errors.UnsupportedRedirectSchemeError, UnsupportedProtocol),
     # a malformed response, or a connection closed before its end
     (errors.HTTPParseError, RemoteProtocolError),
+    # like httpx with http2=True: a stream reset by the server, a GOAWAY or
+    # a connection lost during the HTTP/2 exchange
+    (HTTP2Error, RemoteProtocolError),
     # the TLS handshake failed, a certificate that does not verify included
     (ssl.SSLError, ConnectError),
     # the builtin ConnectionError, an OSError such as a refused connection

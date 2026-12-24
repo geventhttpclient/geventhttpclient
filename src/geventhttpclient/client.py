@@ -6,7 +6,7 @@ import re
 import stat
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import IO, TYPE_CHECKING, Any, Union
+from typing import IO, TYPE_CHECKING, Any, Union, cast
 
 import gevent
 import gevent.socket
@@ -253,18 +253,40 @@ def _requests_100_continue(header_fields: HeadersDataType) -> bool:
     return False
 
 
-def _iter_chunked(body: Any, block_size: int) -> Iterator[bytes]:
-    """Encode the given body with chunked transfer coding (RFC 9112, section 7.1).
+def _normalize_body(
+    body: str | bytes | bytearray | memoryview | IO[bytes] | Iterable[bytes] | None,
+) -> bytes | IO[bytes] | Iterable[bytes]:
+    """Return the body in the form it is sent: None as no body, a str as
+    UTF-8 and bytes-like data as bytes; a file or an iterable as it is.
+
+    A mapping raises a TypeError: iterating it would send the keys only.
+    """
+    if body is None:
+        # None means "no body", not a body of unknown length.
+        return b""
+    if isinstance(body, str):
+        return body.encode("utf-8")
+    if isinstance(body, (bytearray, memoryview)):
+        # sending takes bytes or a file
+        return bytes(body)
+    if isinstance(body, Mapping):
+        raise TypeError(
+            "request body must be bytes, str, a file or an iterable of bytes, not "
+            + type(body).__name__
+        )
+    return body
+
+
+def _iter_body_blocks(body: Any, block_size: int) -> Iterator[bytes]:
+    """Yield the non-empty blocks of the given body.
 
     Accepts bytes-like data, a file-like object with `read` or any iterable
-    of bytes/str blocks and yields ready-to-send encoded blocks, terminated
-    by the final zero-size chunk.
+    of bytes/str blocks; a str block is encoded as UTF-8.
     """
     if isinstance(body, (bytes, bytearray, memoryview)):
         data = memoryview(body)
         for offset in range(0, len(data), block_size):
-            chunk = data[offset : offset + block_size]
-            yield b"%x\r\n" % len(chunk) + bytes(chunk) + b"\r\n"
+            yield bytes(data[offset : offset + block_size])
     elif hasattr(body, "read"):
         while True:
             block = body.read(block_size)
@@ -272,7 +294,7 @@ def _iter_chunked(body: Any, block_size: int) -> Iterator[bytes]:
                 break
             if isinstance(block, str):
                 block = block.encode("utf-8")
-            yield b"%x\r\n" % len(block) + block + b"\r\n"
+            yield block
     else:
         for block in body:
             if isinstance(block, str):
@@ -282,8 +304,38 @@ def _iter_chunked(body: Any, block_size: int) -> Iterator[bytes]:
                     "chunked body items must be bytes or str, not " + type(block).__name__
                 )
             if block:
-                yield b"%x\r\n" % len(block) + bytes(block) + b"\r\n"
+                yield bytes(block)
+
+
+def _iter_chunked(body: Any, block_size: int) -> Iterator[bytes]:
+    """Encode the given body with chunked transfer coding (RFC 9112, section 7.1).
+
+    Yields ready-to-send encoded blocks of the body, see `_iter_body_blocks`,
+    terminated by the final zero-size chunk.
+    """
+    for block in _iter_body_blocks(body, block_size):
+        yield b"%x\r\n" % len(block) + block + b"\r\n"
     yield b"0\r\n\r\n"
+
+
+def _read_whole_body(
+    body: str | bytes | bytearray | memoryview | IO[bytes] | Iterable[bytes] | None,
+    block_size: int,
+) -> bytes:
+    """Return the whole body in memory, the bytes `HTTPClient.request` would
+    send for it: a regular file from its position up to its length, any other
+    file or iterable until its end.
+
+    The HTTP/2 path buffers request bodies with it.
+    """
+    body = _normalize_body(body)
+    if isinstance(body, bytes):
+        return body
+    body_length = _get_body_length(body)
+    if body_length is not None:
+        # only a regular file has a length
+        return cast(IO[bytes], body).read(body_length)
+    return b"".join(_iter_body_blocks(body, block_size))
 
 
 class _ExpectContinueProbe(HTTPResponse):
@@ -632,20 +684,7 @@ class HTTPClient:
         :return:
         """
 
-        if body is None:
-            # None means "no body", not a body of unknown length.
-            body = b""
-        elif isinstance(body, str):
-            body = body.encode("utf-8")
-        elif isinstance(body, (bytearray, memoryview)):
-            # sending takes bytes or a file
-            body = bytes(body)
-        elif isinstance(body, Mapping):
-            # iterating would send the keys only
-            raise TypeError(
-                "request body must be bytes, str, a file or an iterable of bytes, not "
-                + type(body).__name__
-            )
+        body = _normalize_body(body)
 
         # the same case-insensitive merge `_build_request` performs before
         # deciding on the Content-Length header
@@ -944,7 +983,7 @@ class HTTPClient:
         already shutting down) is sent again on a fresh connection
         whatever the method (RFC 9113 §8.7).
 
-        Raises :class:`HTTP2Error`, a :class:`ConnectionError`, on
+        Raises :class:`HTTP2Error`, a builtin :class:`ConnectionError`, on
         HTTP/2 transport failures. Failures to connect or to complete
         the TLS handshake surface as on the HTTP/1.1 path.
         """
