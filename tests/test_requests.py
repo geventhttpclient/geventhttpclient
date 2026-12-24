@@ -1,3 +1,4 @@
+import io as _io
 import json
 
 import pytest
@@ -196,17 +197,32 @@ def test_iter_content_default_chunk_size_and_empty_body():
     assert list(response.iter_content()) == []
 
 
-def test_iter_content_decodes_with_content_type_charset():
-    body = "héllo".encode()
-    response = _response_with_body(body, headers=b"Content-Type: text/plain; charset=utf-8\r\n")
-    assert list(response.iter_content(chunk_size=64, decode_unicode=True)) == ["héllo"]
+def _iter_content_of_requests(body, chunk_size):
+    """Return the decoded chunks requests yields for a utf-8 body."""
+    response = _real_requests.Response()
+    response.raw = _io.BytesIO(body)
+    response.encoding = "utf-8"
+    return list(response.iter_content(chunk_size=chunk_size, decode_unicode=True))
 
 
-def test_iter_content_decoded_reassembles_multibyte_characters_over_chunks():
-    """The incremental decoder must not replace characters split in half."""
-    body = "héllo".encode()  # the \xc3\xa9 straddles the size-2 boundary
+@pytest.mark.parametrize(
+    ("body", "chunk_size"),
+    [
+        ("héllo".encode(), 64),
+        # the \xc3\xa9 straddles the size-2 boundary
+        ("héllo".encode(), 2),
+        # the body ends within a multibyte character
+        ("hé".encode()[:-1], 2),
+    ],
+    ids=["one-chunk", "multibyte-over-chunks", "truncated-multibyte"],
+)
+def test_iter_content_decoded_matches_requests(body, chunk_size):
+    """The charset of the Content-Type decodes the chunks; a character split
+    over chunks is reassembled, and an incomplete one at the end of the body
+    is replaced, like in requests."""
     response = _response_with_body(body, headers=b"Content-Type: text/plain; charset=utf-8\r\n")
-    assert list(response.iter_content(chunk_size=2, decode_unicode=True)) == ["h", "él", "lo"]
+    ours = list(response.iter_content(chunk_size=chunk_size, decode_unicode=True))
+    assert ours == _iter_content_of_requests(body, chunk_size)
 
 
 def test_iter_content_chunk_size_must_be_positive():

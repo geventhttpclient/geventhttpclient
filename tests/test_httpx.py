@@ -448,6 +448,12 @@ _ANSWERS = {
     "latin-1": ("200 OK", [("Content-Type", "text/html; charset=latin-1")], "ü".encode("latin-1")),
     "unknown-charset": ("200 OK", [("Content-Type", "text/plain; charset=x-unknown")], b"a"),
     "undecodable": ("200 OK", [("Content-Type", "text/plain")], b"a\xffb"),
+    # the body ends within a multibyte character
+    "truncated-multibyte": (
+        "200 OK",
+        [("Content-Type", "text/plain; charset=utf-8")],
+        "a\nü".encode()[:-1],
+    ),
     "own-reason-phrase": ("201 Fine", [], b""),
     "redirect": ("301 Moved Permanently", [("Location", "/target")], b""),
     "redirect-without-location": ("302 Found", [], b""),
