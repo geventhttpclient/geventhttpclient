@@ -720,9 +720,9 @@ import requests.exceptions as _requests_exceptions
 import requests.status_codes as _requests_status_codes
 
 import geventhttpclient as _geventhttpclient
-from geventhttpclient import api as _requests_api
 from geventhttpclient import errors as _errors
 from geventhttpclient.connectionpool import ConnectionPool as _ConnectionPool
+from geventhttpclient.requests import api as _requests_api
 from geventhttpclient.requests import exceptions as _exceptions
 from geventhttpclient.requests import status_codes as _status_codes
 from tests.common import answering_handler as _answering_handler
