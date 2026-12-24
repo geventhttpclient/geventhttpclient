@@ -738,6 +738,14 @@ def test_names_are_of_the_kind_of_httpx(name):
     assert _get_kind(getattr(httpx, name)) == _get_kind(getattr(httpx_library, name))
 
 
+@pytest.mark.parametrize("name", httpx.__all__)
+def test_names_show_as_names_of_the_package(name):
+    """Like in httpx, a name shows as one of the package, not of the private
+    module that defines it."""
+    expected = "geventhttpclient.auth" if name == "BasicAuth" else "geventhttpclient.httpx"
+    assert getattr(httpx, name).__module__ == expected
+
+
 def test_codes_match_httpx():
     assert [(code.name, code.value, code.phrase, str(code)) for code in httpx.codes] == [
         (code.name, code.value, code.phrase, str(code)) for code in httpx_library.codes
