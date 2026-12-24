@@ -1,14 +1,12 @@
 """The Session of the requests interface, like ``requests.sessions``."""
 
-import json as jsonlib
 import time
 from contextlib import AbstractContextManager
-from http.cookiejar import CookieJar
 from typing import Any, cast
 
 from geventhttpclient import useragent
 from geventhttpclient.auth import AuthValue, resolve_auth
-from geventhttpclient.header import HeadersDataType, copy_headers
+from geventhttpclient.header import HeadersDataType
 from geventhttpclient.requests._translate import _raising_translated_errors
 from geventhttpclient.requests.models import RequestsRequest, RequestsResponse
 from geventhttpclient.url import URL, ParamsDataType
@@ -34,6 +32,8 @@ class Session(useragent.UserAgent):
 
     #: A header whose value is ``None`` is left out, like in ``requests``.
     drop_none_headers = True
+    verify_status_codes = False
+    keep_cookies = True
 
     def get(self, url: str | URL, **kw: Any) -> RequestsResponse:
         r"""Sends a GET request. Returns a HTTP Response object.
@@ -203,38 +203,29 @@ class Session(useragent.UserAgent):
             raise NotImplementedError(f"per-request auth: {error}") from error
         if request_auth is None:
             request_auth = self._default_auth
-        if request_auth is not None:
-            # work on a copy, the caller keeps their own headers
-            headers = copy_headers(headers)
-            headers["Authorization"] = request_auth
-
-        if json is not None:
-            if data:
-                raise ValueError("Can send either data or json, not both at once")
-            data = jsonlib.dumps(json)
-            headers = copy_headers(headers)
-            headers["Content-Type"] = "application/json"
+        if json is not None and data:
+            raise ValueError("Can send either data or json, not both at once")
 
         started = time.monotonic()
-        with self._translating_errors():
-            response = self.urlopen(
-                url,
-                method=method.upper(),
-                headers=headers,
-                files=files,
-                payload=data or None,
-                params=params,
-                max_redirects=None if allow_redirects else 0,
-            )
-            response._elapsed = time.monotonic() - started
-            if not stream:
-                # like requests, read the body unless stream=True, which
-                # releases the connection
+        response = self._send_request(
+            method,
+            url,
+            params=params,
+            payload=data,
+            json=json,
+            headers=headers,
+            files=files,
+            auth_header=request_auth,
+            follow_redirects=allow_redirects,
+        )
+        response._elapsed = time.monotonic() - started
+        if not stream:
+            # like requests, read the body unless stream=True, which
+            # releases the connection
+            with self._translating_errors():
                 _ = response.content
-        # to_string is False on every overload this surface accepts, so the
-        # bytes overload of urlopen cannot reach us; response_type is declared
-        # as type[CompatResponse] on the base class, but here it is
-        # type[RequestsResponse].
+        # response_type is declared as type[CompatResponse] on the base class,
+        # but here it is type[RequestsResponse].
         return cast(RequestsResponse, response)
 
     def _translating_errors(self) -> AbstractContextManager[None]:
@@ -256,12 +247,6 @@ class Session(useragent.UserAgent):
         # like requests, whose HTTPAdapter does not retry by default
         kw.setdefault("max_retries", 0)
         super().__init__(*args, **kw)
-        if self.cookiejar is None:
-            self.cookiejar = CookieJar()
-
-    def _verify_status(self, status_code: int, url: str | URL | None = None) -> None:
-        # Don't raise, whatever the status is
-        pass
 
 
 def session() -> Session:

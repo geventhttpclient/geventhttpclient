@@ -11,7 +11,7 @@ import urllib.request
 import zlib
 from codecs import getincrementaldecoder
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import timedelta
 from http.cookiejar import CookieJar
 from types import TracebackType
@@ -45,6 +45,7 @@ from geventhttpclient.header import (
     Headers,
     HeadersDataType,
     check_header_values,
+    copy_headers,
     filter_invalid_fields,
     parse_content_type_charset,
 )
@@ -805,6 +806,13 @@ class UserAgent:
     #: requests-like surface, like ``requests``) or rejected with a
     #: TypeError (the httpx-like surface, like ``httpx``).
     drop_none_headers: ClassVar[bool] = False
+    #: Whether a response whose status code is not in valid_response_codes
+    #: raises BadStatusCode; the requests-like and httpx-like surfaces return
+    #: every response, like ``requests`` and ``httpx``.
+    verify_status_codes: ClassVar[bool] = True
+    #: Whether the agent keeps cookies in a CookieJar of its own when no
+    #: cookiejar is given, like ``requests`` and ``httpx``.
+    keep_cookies: ClassVar[bool] = False
 
     max_redirects: int
     max_retries: int
@@ -828,6 +836,8 @@ class UserAgent:
         self.max_retries = int(max_retries)
         self.retry_delay = retry_delay
         self._set_default_headers(headers)
+        if cookiejar is None and self.keep_cookies:
+            cookiejar = CookieJar()
         self.cookiejar = cookiejar
         # Forward the explicit args so HTTPClient / HTTPClientPool pick
         # them up; previously only ``**kw`` carried them, which made
@@ -884,7 +894,7 @@ class UserAgent:
 
     def _verify_status(self, status_code: int, url: str | URL | None = None) -> None:
         """Hook for subclassing"""
-        if status_code not in self.valid_response_codes:
+        if self.verify_status_codes and status_code not in self.valid_response_codes:
             raise BadStatusCode(url, code=status_code)
 
     def _handle_error(self, e: BaseException, url: str | URL | None = None) -> BaseException:
@@ -1094,6 +1104,52 @@ class UserAgent:
                 e.response = resp  # type: ignore[attr-defined,misc]
                 last_error = self._handle_error(e, url=url)  # type: ignore[misc]
         return self._handle_retries_exceeded(url, last_error=last_error)
+
+    def _send_request(
+        self,
+        method: str,
+        url: str | URL,
+        *,
+        params: ParamsDataType | None,
+        payload: Payload,
+        json: Any,
+        headers: HeadersDataType | None,
+        files: FilesInput | None,
+        auth_header: str | None,
+        follow_redirects: bool,
+    ) -> CompatResponse:
+        """Send a request of the requests-like and httpx-like surfaces and
+        return its response with the body unread.
+
+        A json value other than None is the body, sent with Content-Type
+        application/json; auth_header replaces an Authorization header, like
+        in requests and httpx. An empty payload sends no body. The errors of
+        sending are raised through :meth:`_translating_errors`.
+        """
+        if json is not None:
+            payload = jsonlib.dumps(json)
+            headers = copy_headers(headers)
+            headers["Content-Type"] = "application/json"
+        if auth_header is not None:
+            # work on a copy, the caller keeps their own headers
+            headers = copy_headers(headers)
+            headers["Authorization"] = auth_header
+        with self._translating_errors():
+            return self.urlopen(
+                url,
+                method=method.upper(),
+                headers=headers,
+                files=files,
+                payload=payload or None,
+                params=params,
+                max_redirects=None if follow_redirects else 0,
+            )
+
+    def _translating_errors(self) -> AbstractContextManager[None]:
+        """Return the context that raises the errors of sending a request, its
+        redirects and retries included, as the exceptions of the surface; a
+        UserAgent raises them as they are."""
+        return nullcontext()
 
     def _urlopen(self, request: CompatRequest) -> CompatResponse:
         client = self.clientpool.get_client(request.url_split)
