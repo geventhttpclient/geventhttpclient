@@ -18,6 +18,11 @@ class Session(useragent.UserAgent):
     """This class mimics and blatantly borrows with all due respect
     from the excellent and rightfully popular Requests API.
 
+    Unlike requests, which waits without limit when no timeout is given, a
+    Session uses the timeouts of the engine: ``connection_timeout`` and
+    ``network_timeout``, 5 seconds each unless configured in the
+    constructor.
+
     Copyright of the original requests project:
 
     :copyright: (c) 2012 by Kenneth Reitz.

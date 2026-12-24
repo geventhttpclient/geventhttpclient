@@ -127,7 +127,9 @@ The deliberate differences:
   `network_timeout`, `max_retries`, `proxy_host`, `proxy_port`, `ssl_options`, `insecure`, ...
   Its `request()` refuses `timeout`, `verify` and `cert` with a `ValueError`, and `cookies`,
   `proxies` and `hooks` with a `NotImplementedError`. The functions like `get` take `timeout`.
-- Without a timeout, the timeouts of the `Session` apply instead of none.
+- Without a timeout, `requests` waits without limit; a `Session` and the functions like `get` use
+  the timeouts of the engine instead, 5 seconds to connect (`connection_timeout`) and 5 seconds for
+  every wait on the connection (`network_timeout`).
 - `geventhttpclient.auth` has `BasicAuth`, not the classes of `requests.auth`; `auth` takes a
   `BasicAuth` or a `(user, password)` tuple.
 - `Response` takes the response of the engine; it is not created empty.
