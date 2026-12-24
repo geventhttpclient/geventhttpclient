@@ -6,7 +6,6 @@ try:
     from geventhttpclient._version import __version__ as __version__
 except ImportError:  # source tree without a build step
     __version__ = "0.0.0+unknown"
-from geventhttpclient import exceptions
 from geventhttpclient.api import delete, get, head, options, patch, post, put, request
 from geventhttpclient.auth import BasicAuth
 from geventhttpclient.client import HTTPClient
@@ -35,7 +34,9 @@ from geventhttpclient.errors import (
 # the names of the top level of requests; where one is also the name of an
 # exception of the package, the one of requests wins here, and the one of the
 # package stays in geventhttpclient.errors
-from geventhttpclient.exceptions import (
+from geventhttpclient.requests import RequestsResponse as Response
+from geventhttpclient.requests import Session, exceptions, session, status_codes
+from geventhttpclient.requests.exceptions import (
     ConnectionError,
     ConnectTimeout,
     FileModeWarning,
@@ -48,9 +49,7 @@ from geventhttpclient.exceptions import (
     TooManyRedirects,
     URLRequired,
 )
-from geventhttpclient.requests import RequestsResponse as Response
-from geventhttpclient.requests import Session, session
-from geventhttpclient.status_codes import codes
+from geventhttpclient.requests.status_codes import codes
 from geventhttpclient.url import URL
 from geventhttpclient.useragent import UserAgent
 

@@ -717,12 +717,14 @@ import gevent as _gevent
 import gevent.event as _gevent_event
 import requests as _real_requests
 import requests.exceptions as _requests_exceptions
+import requests.status_codes as _requests_status_codes
 
 import geventhttpclient as _geventhttpclient
 from geventhttpclient import api as _requests_api
 from geventhttpclient import errors as _errors
-from geventhttpclient import exceptions as _exceptions
 from geventhttpclient.connectionpool import ConnectionPool as _ConnectionPool
+from geventhttpclient.requests import exceptions as _exceptions
+from geventhttpclient.requests import status_codes as _status_codes
 from tests.common import answering_handler as _answering_handler
 from tests.common import assert_pool_slot_is_free as _assert_pool_slot_is_free
 from tests.common import dead_port_url as _dead_port_url
@@ -804,13 +806,14 @@ def _get_bases_in(cls, module, names):
     [
         (_real_requests, _geventhttpclient, _NOT_PROVIDED_REQUESTS_NAMES),
         (_requests_exceptions, _exceptions, _NOT_PROVIDED_REQUESTS_EXCEPTIONS),
+        (_requests_status_codes, _status_codes, {}),
     ],
-    ids=["root", "exceptions"],
+    ids=["root", "exceptions", "status_codes"],
 )
 def test_public_names_match_requests(theirs, ours, not_provided):
     """Every public name of requests is provided with the same kind, the
     exceptions with the same hierarchy and as the same classes as in
-    geventhttpclient.exceptions, or it is deliberately not provided."""
+    geventhttpclient.requests.exceptions, or it is deliberately not provided."""
     names = _get_public_requests_names(theirs)
     assert set(not_provided) <= names
     provided = sorted(names - set(not_provided))
