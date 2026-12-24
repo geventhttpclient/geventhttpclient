@@ -10,9 +10,15 @@ from typing import Any, ClassVar, TypeVar, cast
 
 from geventhttpclient import errors, useragent
 from geventhttpclient.auth import resolve_auth
+from geventhttpclient.header import (
+    Headers,
+    HeadersDataType,
+    copy_headers,
+    parse_content_type_charset,
+)
 
 # the exceptions of requests, importable from this module too
-from geventhttpclient.exceptions import (
+from geventhttpclient.requests.exceptions import (
     ChunkedEncodingError,
     ConnectionError,
     ConnectTimeout,
@@ -35,12 +41,6 @@ from geventhttpclient.exceptions import (
     TooManyRedirects,
     UnrewindableBodyError,
     URLRequired,
-)
-from geventhttpclient.header import (
-    Headers,
-    HeadersDataType,
-    copy_headers,
-    parse_content_type_charset,
 )
 from geventhttpclient.response import HTTPSocketResponse
 from geventhttpclient.url import URL, ParamsDataType

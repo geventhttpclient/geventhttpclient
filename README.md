@@ -111,8 +111,8 @@ with requests.Session() as s:
 Like in `requests`, the body of a response is read at once unless `stream=True`, a request is not
 retried unless the `Session` gets `max_retries`, and a header whose value is `None` is left out; in
 the request headers it also drops the session header of the same name, the default `User-Agent`
-included. The exceptions, in `geventhttpclient.exceptions` and `geventhttpclient.requests`, have
-the names, bases and attributes of `requests.exceptions`. The error of the engine is the
+included. The exceptions, in `geventhttpclient.requests.exceptions` and `geventhttpclient.requests`,
+have the names, bases and attributes of `requests.exceptions`. The error of the engine is the
 `__cause__`; a send timeout, `ConnectionError(('Connection aborted.', error))`, has it also in its
 args, where `requests` has a urllib3 error. A class for which the package has an exception of its
 own, like `ContentDecodingError`, `InvalidURL` or `ProxyError`, derives from that one too;
@@ -394,8 +394,8 @@ of `RequestError`; it warns on use and is not part of `import *`, so it does not
 `ConnectionError`.
 
 The modules that defined them before, like `geventhttpclient.useragent`, still export them. The
-shims keep their stdlib-mirroring exceptions: `geventhttpclient.exceptions` has the requests
-hierarchy, `geventhttpclient.httpx` the httpx hierarchy and `geventhttpclient.httplib` has
+shims keep their stdlib-mirroring exceptions: `geventhttpclient.requests.exceptions` has the
+requests hierarchy, `geventhttpclient.httpx` the httpx hierarchy and `geventhttpclient.httplib` has
 `RemoteDisconnected`.
 
 ## Benchmarks
