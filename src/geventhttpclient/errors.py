@@ -33,6 +33,7 @@ __all__ = [
     "RequestError",
     "RetriesExceeded",
     "StreamConsumedError",
+    "TooManyRedirectsError",
     "UnrewoundBodyError",
     "UnsupportedRedirectSchemeError",
     "UnsupportedSchemeError",
@@ -129,6 +130,11 @@ class RetriesExceeded(RequestError):
     pass
 
 
+class TooManyRedirectsError(RetriesExceeded):
+    """A request was redirected more often than its max_redirects allow;
+    response is the last redirect response, which was not followed."""
+
+
 class BadStatusCode(RequestError):
     # populated by raise_for_status() and the urlopen status check: the
     # failing status code plus the response/request that caused it.
@@ -167,6 +173,15 @@ class ProxyError(RequestError, builtins.ConnectionError, RuntimeError):
         self.args = (url, *args)
         self.status_code = status_code
         self.status_line = status_line
+
+    def copy_answer_to(self, other: "ProxyError") -> None:
+        """Give other, the ProxyError of a surface that translates this one,
+        the url, the message and the answer of the proxy of this error."""
+        other.url = self.url
+        other.text = self.text
+        other.kw_text = self.kw_text
+        other.status_code = self.status_code
+        other.status_line = self.status_line
 
 
 class EmptyResponse(RequestError):

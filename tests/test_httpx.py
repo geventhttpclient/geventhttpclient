@@ -116,8 +116,13 @@ def test_follow_redirects_with_own_request():
 
 
 def test_too_many_redirects_translation():
-    with wsgiserver(app), Client(max_redirects=3) as client, pytest.raises(TooManyRedirects):
+    with (
+        wsgiserver(app),
+        Client(max_redirects=3) as client,
+        pytest.raises(TooManyRedirects) as raised,
+    ):
         client.request("GET", f"{BASE}/loop", follow_redirects=True)
+    assert type(raised.value.__cause__) is errors.TooManyRedirectsError
 
 
 def test_base_url_joins_relative_paths():

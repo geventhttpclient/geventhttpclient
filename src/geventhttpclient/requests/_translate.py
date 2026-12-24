@@ -62,24 +62,6 @@ _TRANSLATIONS: tuple[tuple[type[Exception], type[RequestException]], ...] = (
 )
 
 
-def _is_redirect_limit(error: errors.RetriesExceeded) -> bool:
-    """Return whether error is the redirect limit of UserAgent.urlopen rather
-    than the end of the retries of a request."""
-    return "Redirection limit" in str(error)
-
-
-def _copy_proxy_error_fields(error: BaseException, translated: BaseException) -> None:
-    """Give translated, the ProxyError of a surface, the url, message and
-    proxy answer of error, the ProxyError of the pool it translates; any other
-    pair of errors is left as it is."""
-    if isinstance(error, errors.ProxyError) and isinstance(translated, errors.ProxyError):
-        translated.url = error.url
-        translated.text = error.text
-        translated.kw_text = error.kw_text
-        translated.status_code = error.status_code
-        translated.status_line = error.status_line
-
-
 def _get_translated_args(error: Exception) -> tuple[Any, ...]:
     """Return the args of the requests exception that error translates to.
 
@@ -122,7 +104,7 @@ def _translate(error: Exception, response: "RequestsResponse | None" = None) -> 
     translated: RequestException
     if isinstance(error, jsonlib.JSONDecodeError):
         translated = JSONDecodeError(error.msg, error.doc, error.pos, response=response)
-    elif isinstance(error, errors.RetriesExceeded) and _is_redirect_limit(error):
+    elif isinstance(error, errors.TooManyRedirectsError):
         translated = TooManyRedirects(
             f"{type(error).__name__}: {error}",
             request=request,
@@ -140,7 +122,8 @@ def _translate(error: Exception, response: "RequestsResponse | None" = None) -> 
             # like requests: the connection broke while the body was read
             target = ChunkedEncodingError
         translated = target(*_get_translated_args(error), request=request, response=response)
-        _copy_proxy_error_fields(error, translated)
+        if isinstance(error, errors.ProxyError) and isinstance(translated, errors.ProxyError):
+            error.copy_answer_to(translated)
     translated.__cause__ = error
     return translated
 

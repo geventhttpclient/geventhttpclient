@@ -15,6 +15,7 @@ from geventhttpclient.errors import (
     ContentDecodingError,
     InvalidURL,
     MissingSchemeError,
+    TooManyRedirectsError,
     UnsupportedSchemeError,
 )
 from geventhttpclient.header import Headers
@@ -463,6 +464,34 @@ def test_redirect():
         resp = UserAgent().urlopen(LISTENER_URL)
         assert resp.status_code == 200
         assert b"redirected" == resp.content
+
+
+@pytest.mark.parametrize(
+    ("agent_kwargs", "urlopen_kwargs", "limit"),
+    [
+        ({"max_redirects": 2}, {}, 2),
+        ({"max_redirects": 5}, {"max_redirects": 1}, 1),
+    ],
+    ids=["agent-limit", "call-limit"],
+)
+def test_redirect_limit_raises_too_many_redirects_error(agent_kwargs, urlopen_kwargs, limit):
+    """The message names the limit of the call, which overrides the one of
+    the agent; the error carries the redirect response it did not follow."""
+    paths = []
+
+    def redirect_loop_app(environ, start_response):
+        paths.append(environ["PATH_INFO"])
+        start_response("302 Found", [("Location", "/again")])
+        return [b""]
+
+    with (
+        wsgiserver(redirect_loop_app),
+        pytest.raises(TooManyRedirectsError) as raised,
+    ):
+        UserAgent(**agent_kwargs).urlopen(LISTENER_URL, **urlopen_kwargs)
+    assert str(raised.value) == f"URL {LISTENER_URL}: Redirection limit reached ({limit})"
+    assert raised.value.response.status_code == 302
+    assert len(paths) == limit + 1
 
 
 def _read_request_target(sock):

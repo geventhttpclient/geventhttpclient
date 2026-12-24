@@ -944,7 +944,7 @@ _ConnectionError = _requests.ConnectionError
             {},
             _requests.TooManyRedirects,
             (),
-            (_errors.RetriesExceeded,),
+            (_errors.TooManyRedirectsError,),
         ),
         (
             _nullcontext,

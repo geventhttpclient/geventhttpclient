@@ -25,6 +25,7 @@ ERRORS = [
     ("UnsupportedSchemeError", "errors", (errors.InvalidURL,)),
     ("RequestError", "useragent", (Exception,)),
     ("RetriesExceeded", "useragent", (errors.RequestError,)),
+    ("TooManyRedirectsError", "errors", (errors.RetriesExceeded,)),
     ("ProxyError", "errors", (errors.RequestError, builtins.ConnectionError, RuntimeError)),
     ("BadStatusCode", "useragent", (errors.RequestError,)),
     ("EmptyResponse", "useragent", (errors.RequestError,)),
