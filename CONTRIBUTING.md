@@ -115,7 +115,8 @@ have in common, and how [code](#code) and [tests](#tests) are written.
 
 - The core modules (`client`, `response`, `connectionpool`, `header`, `url`, `auth`) import nothing
   from the surfaces (`useragent`, `requests`, `httpx`, `api`, `httplib`, `httplib2`). The surfaces
-  build on the core and on each other: `useragent`, then `requests`, then `httpx`.
+  build on the core: `useragent` on the core modules, `requests` and `httpx` each on `useragent`;
+  `httpx` never builds on `requests`.
 - One central function per rule; no logic is duplicated between surfaces or code paths.
 - A class does not change the private state of another object, and reads it through methods where
   they exist: the body of a response is read only through `_read_body()` and `readline()`.
