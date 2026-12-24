@@ -11,7 +11,7 @@ from geventhttpclient import errors
 from geventhttpclient.useragent import CompatRequest
 
 if TYPE_CHECKING:
-    from geventhttpclient.httpx import Response
+    from geventhttpclient.httpx._models import Response
 
 
 class HTTPError(Exception):
