@@ -12,7 +12,7 @@ from geventhttpclient import errors, useragent
 from geventhttpclient.auth import resolve_auth
 
 # the exceptions of requests, importable from this module too
-from geventhttpclient.exceptions import (  # noqa: F401
+from geventhttpclient.exceptions import (
     ChunkedEncodingError,
     ConnectionError,
     ConnectTimeout,
