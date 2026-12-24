@@ -71,7 +71,7 @@ def timeout_connect_server():
     def run(sock):
         conns = []
         while True:
-            conn, addr = sock.accept()
+            conn, _addr = sock.accept()
             conns.append(conns)
             conn.recv(1024)
             gevent.sleep(10)
@@ -96,7 +96,7 @@ def timeout_on_connect(sock, addr):
 
 
 def test_implicit_sni_from_host_in_ssl():
-    server_host, server_port, sent_sni = _get_sni_sent_from_client()
+    server_host, _server_port, sent_sni = _get_sni_sent_from_client()
     assert sent_sni == server_host
 
 
@@ -114,7 +114,7 @@ def test_implicit_sni_from_host_in_ssl():
     ids=["lowercase-name", "capitalized-name", "with-port", "ipv6-literal", "no-factory"],
 )
 def test_implicit_sni_from_header_in_ssl(client_args, expected_sni):
-    server_host, server_port, sent_sni = _get_sni_sent_from_client(**client_args)
+    _server_host, _server_port, sent_sni = _get_sni_sent_from_client(**client_args)
     assert sent_sni == expected_sni
 
 
@@ -125,7 +125,7 @@ def test_implicit_sni_from_header_in_ssl(client_args, expected_sni):
     ids=["name", "none-unchecked"],
 )
 def test_explicit_sni_in_ssl(server_hostname):
-    server_host, server_port, sent_sni = _get_sni_sent_from_client(
+    _server_host, _server_port, sent_sni = _get_sni_sent_from_client(
         ssl_options={"server_hostname": server_hostname},
         headers={"host": "ololo_special_host"},
     )
@@ -136,7 +136,7 @@ def _get_sni_sent_from_client(**additional_client_args):
     additional_client_args.setdefault("ssl_context_factory", gevent.ssl.create_default_context)
     with sni_checker_server() as ctx:
         server_sock, server_greenlet = ctx
-        server_addr, server_port = server_sock.getsockname()[:2]
+        _server_addr, server_port = server_sock.getsockname()[:2]
 
         mock_addrinfo = (
             gevent.socket.AF_INET,
@@ -180,12 +180,12 @@ def sni_checker_server():
 
     def run(sock):
         while True:
-            conn, addr = sock.accept()
+            conn, _addr = sock.accept()
             client_hello = conn.recv(4096)
             return extract_sni_from_client_hello(client_hello)
 
     def extract_sni_from_client_hello(hello_packet):
-        records, bytes_used = dpkt.ssl.tls_multi_factory(hello_packet)
+        records, _bytes_used = dpkt.ssl.tls_multi_factory(hello_packet)
 
         for record in records:
             # TLS handshake only

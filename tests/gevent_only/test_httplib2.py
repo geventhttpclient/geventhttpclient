@@ -7,7 +7,7 @@ httplib2 = pytest.importorskip("geventhttpclient.httplib2")
 
 
 def job(client, url):
-    response, content = client.request(url)
+    _response, content = client.request(url)
     assert content
     assert b"body" in content
 

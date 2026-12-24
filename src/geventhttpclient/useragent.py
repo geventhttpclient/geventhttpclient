@@ -576,11 +576,7 @@ class CompatResponse:
         # ``headers.get`` joins duplicates into a single str; in the unlikely
         # case of multiple Link header lines we still get a list back, narrow
         # it here so the per-header parser only ever sees a str
-        headers_list: list[str]
-        if isinstance(raw, list):
-            headers_list = raw
-        else:
-            headers_list = [raw]
+        headers_list: list[str] = raw if isinstance(raw, list) else [raw]
         for header in headers_list:
             for link in _parse_link_header(header):
                 key = link.get("rel") or link.get("url")
@@ -1214,10 +1210,7 @@ class UserAgent:
         kw.pop("to_string", None)
         headers = kw.pop("headers", {})
         headers["Connection"] = "Keep-Alive"
-        if resume and os.path.isfile(fpath):
-            offset = os.path.getsize(fpath)
-        else:
-            offset = 0
+        offset = os.path.getsize(fpath) if resume and os.path.isfile(fpath) else 0
 
         for _ in range(self.max_retries + 1):
             if offset:

@@ -133,7 +133,7 @@ def test_parse_error():
     except HTTPException as e:
         assert "Invalid status code" in str(e)
     else:
-        assert False, "should have raised"
+        pytest.fail("should have raised")
 
 
 @wrap_refcount

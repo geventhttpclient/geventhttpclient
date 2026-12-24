@@ -196,7 +196,7 @@ def test_readline():
             data = json.loads(line[:-1].decode())
             lines.append(data)
         assert len(lines) == 100
-        assert [x["index"] for x in lines] == [x for x in range(100)]
+        assert [x["index"] for x in lines] == list(range(100))
 
 
 @pytest.mark.parametrize("sep", [b"\r\n", b"\n"])
@@ -874,7 +874,7 @@ def test_readline_multibyte_sep():
             data = json.loads(line[:-1].decode())
             lines.append(data)
         assert len(lines) == 100
-        assert [x["index"] for x in lines] == [x for x in range(100)]
+        assert [x["index"] for x in lines] == list(range(100))
 
 
 def readline_multibyte_splitsep(sock, addr):

@@ -42,7 +42,7 @@ class ClientPool:
     def __init__(self, factory: Callable[[], _HttpClientLike], concurrency: int = 5) -> None:
         self.factory = factory
         self.queue: gevent.queue.Queue[_HttpClientLike] = gevent.queue.Queue(concurrency)
-        for i in range(concurrency):
+        for _ in range(concurrency):
             self.queue.put(factory())
 
     @contextmanager

@@ -62,7 +62,7 @@ def test_quote_non_ascii():
 def test_tuple_unpack():
     url = URL("http://gevent.org/somepath?foo=bar#frag")
     assert len(tuple(url)) == 6
-    scheme, netloc, path, params, query, fragment = url
+    scheme, netloc, path, _params, query, fragment = url
     assert scheme == "http"
     assert netloc == "gevent.org"
     assert path == "/somepath"

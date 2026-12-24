@@ -162,7 +162,7 @@ class Headers(dict[str, _StoredEntry]):
     def pop(self, field: str, default: str | list[str] | None) -> str | list[str] | None: ...
 
     def pop(
-        self, field: str, default: str | list[str] | None | object = __marker
+        self, field: str, default: str | list[str] | object | None = __marker
     ) -> str | list[str] | None:
         """D.pop(field[,default]) -> value, remove specified field and return the corresponding value.
         If field is not found, d is returned if given, otherwise KeyError is raised.
@@ -335,7 +335,7 @@ class Headers(dict[str, _StoredEntry]):
         fields together into one item. The case of the first header field
         is preserved.
         """
-        for field, vals in _dict_items(self):
+        for vals in _dict_values(self):
             if isinstance(vals, tuple):
                 yield vals
             else:
@@ -361,7 +361,7 @@ class Headers(dict[str, _StoredEntry]):
 
     def items(self) -> Iterator[tuple[str, str]]:  # type: ignore[override]
         """Iterate over all header lines, including duplicate ones."""
-        for field, vals in _dict_items(self):
+        for vals in _dict_values(self):
             if isinstance(vals, tuple):
                 yield vals
             else:
