@@ -35,9 +35,12 @@ from geventhttpclient.errors import (
 
 # the names of the top level of requests; where one is also the name of an
 # exception of the package, the one of requests wins here, and the one of the
-# package stays in geventhttpclient.errors
+# package stays in geventhttpclient.errors. So the attribute auth is
+# geventhttpclient.requests.auth, like requests.auth; the core module
+# geventhttpclient.auth is still imported with "from geventhttpclient.auth
+# import ...".
 from geventhttpclient.requests import RequestsResponse as Response
-from geventhttpclient.requests import Session, exceptions, session, status_codes
+from geventhttpclient.requests import Session, auth, exceptions, session, status_codes
 from geventhttpclient.requests.api import delete, get, head, options, patch, post, put, request
 from geventhttpclient.requests.exceptions import (
     ConnectionError,

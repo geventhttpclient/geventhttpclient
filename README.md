@@ -89,9 +89,9 @@ client.close()
 
 `import geventhttpclient as requests` gives the top level of `requests`: `request`, `get`, `post`,
 `put`, `patch`, `delete`, `head`, `options`, `Session`, `session()`, `Response`, `codes`, the
-module `exceptions` and the exceptions `requests` exports at its top level, like
-`RequestException`, `ConnectionError`, `HTTPError` and `Timeout`. Code like the examples of the
-requests documentation runs unchanged:
+modules `exceptions` and `auth` (with `HTTPBasicAuth`) and the exceptions `requests` exports at its
+top level, like `RequestException`, `ConnectionError`, `HTTPError` and `Timeout`. Code like the
+examples of the requests documentation runs unchanged:
 
 ```python
 import geventhttpclient as requests
@@ -131,8 +131,11 @@ The deliberate differences:
 - Without a timeout, `requests` waits without limit; a `Session` and the functions like `get` use
   the timeouts of the engine instead, 5 seconds to connect (`connection_timeout`) and 5 seconds for
   every wait on the connection (`network_timeout`).
-- `geventhttpclient.auth` has `BasicAuth`, not the classes of `requests.auth`; `auth` takes a
-  `BasicAuth` or a `(user, password)` tuple.
+- `requests.auth` has `HTTPBasicAuth` only, which is a `BasicAuth`; its credentials are fixed at
+  construction, and it is not called on a request. `AuthBase`, `HTTPDigestAuth` and `HTTPProxyAuth`
+  do not exist: `auth` takes a `BasicAuth`, an `HTTPBasicAuth` or a `(user, password)` tuple and
+  turns it into the `Authorization` header. The credentials of a proxy are `proxy_user` and
+  `proxy_password` of the `Session`.
 - `Response` takes the response of the engine; it is not created empty.
 - `data` and `json` together raise a `ValueError`.
 - A timeout while the body is read raises `ReadTimeout`, not `ConnectionError`.

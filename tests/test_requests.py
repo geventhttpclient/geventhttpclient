@@ -773,6 +773,7 @@ import gevent as _gevent
 import gevent.event as _gevent_event
 import httpx as _real_httpx
 import requests as _real_requests
+import requests.auth as _real_requests_auth
 import requests.exceptions as _requests_exceptions
 import requests.status_codes as _requests_status_codes
 
@@ -818,6 +819,17 @@ _NOT_PROVIDED_REQUESTS_EXCEPTIONS = {
     "InvalidProxyURL": "Session takes the proxy as proxy_host and proxy_port, not as a URL",
     "RetryError": "a request is retried on errors only, not on a status, and the last "
     "error is raised",
+}
+
+_NOT_PROVIDED_REQUESTS_AUTH_NAMES = {
+    "AuthBase": "requests calls an auth on a PreparedRequest, which Session does not build; "
+    "auth is turned into an Authorization header",
+    "HTTPDigestAuth": "digest auth answers a challenge with a second request; auth is an "
+    "Authorization header sent with the first",
+    "HTTPProxyAuth": "the credentials for a proxy are the proxy_user and proxy_password of Session",
+    "extract_cookies_to_jar": "a helper of requests, imported into requests.auth",
+    "parse_dict_header": "a helper of requests, imported into requests.auth",
+    "to_native_string": "a helper of requests, imported into requests.auth",
 }
 
 
@@ -866,8 +878,9 @@ def _get_bases_in(cls, module, names):
         (_real_requests, _geventhttpclient, _NOT_PROVIDED_REQUESTS_NAMES),
         (_requests_exceptions, _exceptions, _NOT_PROVIDED_REQUESTS_EXCEPTIONS),
         (_requests_status_codes, _status_codes, {}),
+        (_real_requests_auth, _geventhttpclient.auth, _NOT_PROVIDED_REQUESTS_AUTH_NAMES),
     ],
-    ids=["root", "exceptions", "status_codes"],
+    ids=["root", "exceptions", "status_codes", "auth"],
 )
 def test_public_names_match_requests(theirs, ours, not_provided):
     """Every public name of requests is provided with the same kind, the
@@ -893,6 +906,69 @@ def test_public_names_match_requests(theirs, ours, not_provided):
         # ContentDecodingError from a ValueError instead of a urllib3 error
         for builtin in (OSError, ValueError, TypeError, json.JSONDecodeError, Warning):
             assert issubclass(our_class, builtin) or not issubclass(their_class, builtin)
+
+
+def _send_with_basic_auth_of_requests(username, password):
+    """Return the Authorization header that requests sends for an
+    HTTPBasicAuth, or the type of the error it raises."""
+    request = _real_requests.Request(
+        "GET", _BASE, auth=_real_requests_auth.HTTPBasicAuth(username, password)
+    )
+    try:
+        return request.prepare().headers["Authorization"]
+    except UnicodeEncodeError as error:
+        return type(error)
+
+
+def _send_with_basic_auth_of_geventhttpclient(username, password):
+    """Return the Authorization header that a Session sends for
+    geventhttpclient.auth.HTTPBasicAuth, or the type of the error it raises."""
+    try:
+        auth = _geventhttpclient.auth.HTTPBasicAuth(username, password)
+    except UnicodeEncodeError as error:
+        return type(error)
+    with _header_echo_server() as received, _Session() as session:
+        session.get(f"{_BASE}/", auth=auth)
+    return received[0].headers["authorization"]
+
+
+_BASIC_AUTH_CREDENTIALS = {
+    "ascii": ("user", "pass"),
+    "latin-1": ("\u00fcser", "p\u00e4ss"),
+    "bytes": (b"us\xffer", b"pass"),
+    "beyond-latin-1": ("\u20acuser", "pass"),
+}
+
+
+@pytest.mark.parametrize(
+    ("username", "password"),
+    list(_BASIC_AUTH_CREDENTIALS.values()),
+    ids=list(_BASIC_AUTH_CREDENTIALS),
+)
+def test_http_basic_auth_sends_what_requests_sends(username, password):
+    """import geventhttpclient as requests; requests.auth.HTTPBasicAuth works
+    as auth, with the latin-1 encoding of requests."""
+    assert _send_with_basic_auth_of_geventhttpclient(
+        username, password
+    ) == _send_with_basic_auth_of_requests(username, password)
+
+
+@pytest.mark.parametrize(
+    ("username", "password"),
+    [
+        credentials
+        for name, credentials in _BASIC_AUTH_CREDENTIALS.items()
+        if name != "beyond-latin-1"
+    ],
+    ids=[name for name in _BASIC_AUTH_CREDENTIALS if name != "beyond-latin-1"],
+)
+def test_http_basic_auth_has_the_attributes_of_requests(username, password):
+    ours = _geventhttpclient.auth.HTTPBasicAuth(username, password)
+    theirs = _real_requests_auth.HTTPBasicAuth(username, password)
+    assert (ours.username, ours.password) == (theirs.username, theirs.password)
+    assert ours == theirs
+    assert theirs == ours
+    assert ours != _real_requests_auth.HTTPBasicAuth(username, b"other")
 
 
 @pytest.mark.parametrize("name", _exceptions.__all__)
