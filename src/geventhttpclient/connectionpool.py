@@ -315,8 +315,6 @@ _SSL_OPTION_KEYS = frozenset(
     }
 )
 
-_VERIFY_ISSUE_URL = "https://github.com/geventhttpclient/geventhttpclient/issues/302"
-
 # On the client side, PROTOCOL_TLS, also named PROTOCOL_SSLv23 and the
 # ssl_version of older versions, negotiates like PROTOCOL_TLS_CLIENT
 _CLIENT_PROTOCOLS = (gevent.ssl.PROTOCOL_TLS_CLIENT, gevent.ssl.PROTOCOL_TLS)
@@ -338,7 +336,7 @@ _WRAP_SOCKET_OPTIONS: dict[
 ] = {
     "cert_reqs": (
         lambda context: (context.verify_mode,),
-        f"the context of ssl_context_factory decides what is verified, see {_VERIFY_ISSUE_URL}",
+        "the context of ssl_context_factory decides what is verified",
     ),
     "ssl_version": (_get_protocols, "the context of ssl_context_factory decides the protocol"),
     "server_side": (lambda context: (False,), ""),

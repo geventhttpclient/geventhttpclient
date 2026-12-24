@@ -494,7 +494,7 @@ def test_ssl_options_are_refused(ssl_options, message):
         ({"cert_reqs": ssl.CERT_REQUIRED}, None),
         (
             {"cert_reqs": ssl.CERT_NONE},
-            r"ssl_options\['cert_reqs'\]=.*CERT_NONE.* is ignored.*issues/302$",
+            r"ssl_options\['cert_reqs'\]=.*CERT_NONE.* is ignored.*decides what is verified$",
         ),
         ({"ssl_version": ssl.PROTOCOL_TLS_CLIENT}, None),
         ({"ssl_version": ssl.PROTOCOL_SSLv23}, None),
