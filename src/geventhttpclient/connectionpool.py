@@ -2,9 +2,11 @@ import base64
 import inspect
 import os
 import select
+import sys
 import warnings
 from collections.abc import Callable
 from ssl import get_default_verify_paths
+from types import FrameType
 from typing import Any, ClassVar, cast
 
 import gevent.queue
@@ -345,6 +347,23 @@ _WRAP_SOCKET_OPTIONS: dict[
 }
 
 
+_PACKAGE_DIR = os.path.dirname(__file__) + os.sep
+
+
+def _get_caller_stacklevel() -> int:
+    """Return the stacklevel for warnings.warn in the calling function that
+    points to the first frame outside this package, the code of the caller.
+
+    warnings.warn takes skip_file_prefixes for this only from Python 3.12 on.
+    """
+    frame: FrameType | None = sys._getframe(1)
+    stacklevel = 1
+    while frame is not None and frame.f_code.co_filename.startswith(_PACKAGE_DIR):
+        frame = frame.f_back
+        stacklevel += 1
+    return stacklevel
+
+
 def _check_ssl_options(ssl_options: dict[str, Any], ssl_context: gevent.ssl.SSLContext) -> None:
     """Refuse an unknown key of ssl_options with a ValueError, and warn about
     an argument of ssl.wrap_socket whose value the connection does not get.
@@ -364,7 +383,7 @@ def _check_ssl_options(ssl_options: dict[str, Any], ssl_context: gevent.ssl.SSLC
                 f"ssl_options[{key!r}]={value!r} is ignored, the connection uses "
                 f"{applied_values[0]!r}" + (f"; {hint}" if hint else ""),
                 UserWarning,
-                stacklevel=2,
+                stacklevel=_get_caller_stacklevel(),
             )
 
 

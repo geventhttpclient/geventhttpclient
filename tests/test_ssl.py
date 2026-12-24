@@ -525,9 +525,11 @@ def test_wrap_socket_options_are_accepted_or_reported(ssl_options, message):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         _pool_context(**ssl_options)
-    reported = [str(warning.message) for warning in caught if warning.category is UserWarning]
+    reported = [warning for warning in caught if warning.category is UserWarning]
     if message is None:
         assert reported == []
     else:
         assert len(reported) == 1
-        assert re.match(message, reported[0]), reported[0]
+        assert re.match(message, str(reported[0].message)), reported[0].message
+        # the warning points to the code that made the pool, not into the package
+        assert reported[0].filename == __file__
