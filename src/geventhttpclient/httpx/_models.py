@@ -5,7 +5,6 @@ from __future__ import annotations
 import codecs
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import AbstractContextManager, nullcontext
 from datetime import timedelta
 from typing import Any, TypeVar
 
@@ -17,14 +16,14 @@ from geventhttpclient.httpx._exceptions import (
     _raise_translated,
 )
 from geventhttpclient.httpx._status_codes import codes
-from geventhttpclient.requests import RequestsResponse
 from geventhttpclient.response import HTTPSocketResponse
-from geventhttpclient.useragent import CompatRequest
+from geventhttpclient.useragent import CompatRequest, CompatResponse
 
 
-class Response(RequestsResponse):
+class Response(CompatResponse):
     """httpx-flavored response: status predicates, httpx iterators and
-    an httpx-style ``raise_for_status``.
+    an httpx-style ``raise_for_status``. Like in httpx, a response is always
+    truthy, also for an error status.
 
     Unlike in httpx, there is no ``next_request``: the client cannot send a
     request built in advance, and the engine builds the request of a redirect
@@ -66,15 +65,15 @@ class Response(RequestsResponse):
             "reason_phrase": self.reason_phrase.encode("latin-1"),
         }
 
-    def _translating_errors(self) -> AbstractContextManager[None]:
-        """Raise the errors of a body access as they are: _read_body() and
-        readline(), which every body access goes through, translate them."""
-        return nullcontext()
+    def __bool__(self) -> bool:
+        """Return True, like httpx, whatever the status; bool() would
+        otherwise read the Content-Length through ``__len__``."""
+        return True
 
     @property
     def reason_phrase(self) -> str:
         """The reason phrase of the status line as received."""
-        return self.reason or ""
+        return self._response.status_message or ""
 
     @property
     def is_informational(self) -> bool:
@@ -93,7 +92,7 @@ class Response(RequestsResponse):
     @property
     def has_redirect_location(self) -> bool:
         """True for a redirect status with a Location header."""
-        return super().is_redirect
+        return self._has_redirect_location()
 
     @property
     def is_client_error(self) -> bool:
@@ -110,7 +109,7 @@ class Response(RequestsResponse):
     @property
     def charset_encoding(self) -> str | None:
         """The charset declared in the Content-Type header."""
-        return super().encoding
+        return self._get_charset()
 
     @property
     def encoding(self) -> str:
@@ -237,12 +236,12 @@ class Response(RequestsResponse):
         chunks = self._iter_content_decoded(self._get_chunk_size(chunk_size), self.encoding)
         return _iter_rechunked(chunks, chunk_size)
 
-    def iter_lines(self) -> Iterator[str]:  # type: ignore[override]  # httpx yields str lines
+    def iter_lines(self) -> Iterator[str]:
         """Iterate over the lines of the body decoded with :attr:`encoding`,
         without their line breaks, split like ``str.splitlines``, like httpx."""
         return _iter_split_lines(self.iter_text())
 
-    def raise_for_status(self) -> Response:  # type: ignore[override]  # httpx returns the response
+    def raise_for_status(self) -> Response:
         """Raise :class:`HTTPStatusError` for every status but 2xx, like
         httpx, also for a redirect that was not followed.
 

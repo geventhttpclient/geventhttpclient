@@ -484,6 +484,7 @@ def test_session_auth_end_to_end():
 # Surface shared with the new httpx drop-in (see geventhttpclient.httpx)
 # ---------------------------------------------------------------------------
 
+import time as _time
 from datetime import timedelta as _timedelta
 from http.cookiejar import CookieJar as _CookieJar
 
@@ -557,6 +558,24 @@ def test_elapsed_is_a_timedelta():
         response = session.get(f"{_BASE_HTTPX}/target")
     assert isinstance(response.elapsed, _timedelta)
     assert response.elapsed.total_seconds() >= 0
+
+
+class _SlowJSONObject(dict):
+    """A JSON object whose encoding takes 0.2 seconds."""
+
+    def items(self):
+        _time.sleep(0.2)
+        return super().items()
+
+
+def test_elapsed_starts_when_the_request_is_sent():
+    """Like in requests, elapsed leaves out encoding the json body: the wall
+    time of the call exceeds it by the 0.2 seconds of the encoding."""
+    with _wsgiserver_httpx(_shared_app), _Session() as session:
+        started = _time.monotonic()
+        response = session.post(f"{_BASE_HTTPX}/target", json=_SlowJSONObject(a=1))
+        wall = _timedelta(seconds=_time.monotonic() - started)
+    assert response.elapsed < wall - _timedelta(seconds=0.15)
 
 
 def test_response_cookies_collects_set_cookie():
@@ -709,6 +728,52 @@ def test_headers_instance_together_with_json_and_auth(client_class):
         client.post(f"{_BASE}/", json={"a": 1}, headers=Headers({"X-Tenant": "a"}))
     tenant_fields = [field for field in received[0].fields if field[0].lower() == "x-tenant"]
     assert tenant_fields == [("X-Tenant", "a")]
+
+
+# the fields a json body and auth add, whose order is compared
+_JSON_AND_AUTH_FIELDS = ("content-type", "authorization")
+
+
+def _get_json_and_auth_order(names):
+    """Return the lowercased names of the fields of a json body and auth, in
+    the order of names."""
+    return [name.lower() for name in names if name.lower() in _JSON_AND_AUTH_FIELDS]
+
+
+def _get_json_and_auth_order_of_requests():
+    """Return the order of the fields of a json body and auth in requests."""
+    request = _real_requests.Request("POST", _BASE, json={"a": 1}, auth=("user", "pass"))
+    return _get_json_and_auth_order(request.prepare().headers)
+
+
+def _get_json_and_auth_order_of_httpx():
+    """Return the order of the fields of a json body and auth that httpx sends."""
+    sent = []
+
+    def handler(request):
+        sent.append(_get_json_and_auth_order(request.headers.keys()))
+        return _real_httpx.Response(200)
+
+    with _real_httpx.Client(transport=_real_httpx.MockTransport(handler)) as client:
+        client.post(_BASE, json={"a": 1}, auth=("user", "pass"))
+    return sent[0]
+
+
+@pytest.mark.parametrize(
+    ("client_class", "get_expected"),
+    [
+        (_Session, _get_json_and_auth_order_of_requests),
+        (_httpx.Client, _get_json_and_auth_order_of_httpx),
+    ],
+    ids=["requests", "httpx"],
+)
+def test_json_and_auth_fields_are_sent_in_the_order_of_the_library(client_class, get_expected):
+    """The Content-Type of a json body comes before the Authorization of
+    auth on the wire, like in requests and httpx."""
+    with _header_echo_server() as received, client_class() as client:
+        client.post(f"{_BASE}/", json={"a": 1}, auth=("user", "pass"))
+    names = [name for name, _ in received[0].fields]
+    assert _get_json_and_auth_order(names) == get_expected() == list(_JSON_AND_AUTH_FIELDS)
 
 
 def _get_authorization_of_requests(session_headers, request_headers, session_auth, request_auth):

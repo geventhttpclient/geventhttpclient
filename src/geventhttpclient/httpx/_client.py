@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json as jsonlib
 import ssl
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -11,7 +10,7 @@ from typing import Any, cast
 from urllib.parse import urljoin
 
 from geventhttpclient.auth import AuthValue, resolve_auth
-from geventhttpclient.header import Headers, HeadersDataType, copy_headers
+from geventhttpclient.header import Headers, HeadersDataType
 from geventhttpclient.httpx._config import (
     DEFAULT_MAX_REDIRECTS,
     DEFAULT_TIMEOUT_CONFIG,
@@ -22,10 +21,9 @@ from geventhttpclient.httpx._config import (
 )
 from geventhttpclient.httpx._exceptions import _ENGINE_ERRORS, _raise_translated
 from geventhttpclient.httpx._models import Response
-from geventhttpclient.requests import Session
 from geventhttpclient.url import URL as _URL
 from geventhttpclient.url import ParamsDataType
-from geventhttpclient.useragent import FilesInput, Payload
+from geventhttpclient.useragent import FilesInput, Payload, UserAgent
 
 CookieTypes = CookieJar | Mapping[str, str] | list[tuple[str, str]]
 
@@ -72,7 +70,7 @@ def _make_cookiejar(cookies: CookieTypes) -> CookieJar:
     return jar
 
 
-class Client(Session):
+class Client(UserAgent):
     """httpx-style synchronous client on the geventhttpclient engine.
 
     The parameters of httpx that the engine supports, with the defaults of
@@ -97,8 +95,8 @@ class Client(Session):
     timeout: Timeout
     trust_env: bool
 
-    #: A header whose value is ``None`` is rejected, like in ``httpx``.
-    drop_none_headers = False
+    verify_status_codes = False
+    keep_cookies = True
 
     def __init__(
         self,
@@ -149,7 +147,7 @@ class Client(Session):
     @property
     def cookies(self) -> CookieJar:
         """The cookies sent with every request and set by the responses."""
-        # Session always has a CookieJar
+        # keep_cookies gives the client a CookieJar
         return cast(CookieJar, self.cookiejar)
 
     @cookies.setter
@@ -194,7 +192,7 @@ class Client(Session):
             return request_params or self.session_params
         return request_params or self.session_params
 
-    def request(  # type: ignore[override]  # httpx takes keyword-only arguments
+    def request(
         self,
         method: str,
         url: str | _URL,
@@ -305,27 +303,21 @@ class Client(Session):
             follow_redirects = self.follow_redirects
 
         payload: Payload | None = data if data is not None else content
-        if json is not None:
-            if payload is not None:
-                raise ValueError("Can send either data/content or json, not both at once")
-            payload = jsonlib.dumps(json)
-            headers = copy_headers(headers)
-            headers["Content-Type"] = "application/json"
+        if json is not None and payload is not None:
+            raise ValueError("Can send either data/content or json, not both at once")
 
         return cast(
             Response,
-            super().request(
+            self._send_request(
                 method,
                 self._resolve_url(url),
                 params=self._merge_params(params),
+                payload=payload,
+                json=json,
                 headers=headers,
                 files=files,
-                auth=auth_header,
-                json=None,
-                data=payload,
-                allow_redirects=follow_redirects,
-                # the httpx surface decides about reading the body itself
-                stream=True,
+                auth_header=auth_header,
+                follow_redirects=follow_redirects,
             ),
         )
 
@@ -338,7 +330,7 @@ class Client(Session):
         except _ENGINE_ERRORS as error:
             _raise_translated(error, None)
 
-    def get(  # type: ignore[override]  # httpx takes keyword-only arguments
+    def get(
         self,
         url: str | _URL,
         *,
@@ -360,7 +352,7 @@ class Client(Session):
             timeout=timeout,
         )
 
-    def options(  # type: ignore[override]  # httpx takes keyword-only arguments
+    def options(
         self,
         url: str | _URL,
         *,
@@ -382,7 +374,7 @@ class Client(Session):
             timeout=timeout,
         )
 
-    def head(  # type: ignore[override]  # httpx takes keyword-only arguments
+    def head(
         self,
         url: str | _URL,
         *,
@@ -404,7 +396,7 @@ class Client(Session):
             timeout=timeout,
         )
 
-    def post(  # type: ignore[override]  # httpx takes keyword-only arguments
+    def post(
         self,
         url: str | _URL,
         *,
@@ -434,7 +426,7 @@ class Client(Session):
             timeout=timeout,
         )
 
-    def put(  # type: ignore[override]  # httpx takes keyword-only arguments
+    def put(
         self,
         url: str | _URL,
         *,
@@ -464,7 +456,7 @@ class Client(Session):
             timeout=timeout,
         )
 
-    def patch(  # type: ignore[override]  # httpx takes keyword-only arguments
+    def patch(
         self,
         url: str | _URL,
         *,
@@ -494,7 +486,7 @@ class Client(Session):
             timeout=timeout,
         )
 
-    def delete(  # type: ignore[override]  # httpx takes keyword-only arguments
+    def delete(
         self,
         url: str | _URL,
         *,

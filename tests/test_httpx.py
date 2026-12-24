@@ -1,14 +1,19 @@
 """Tests for the httpx-compatible interface in geventhttpclient.httpx."""
 
+import ast
 import base64
 import enum
 import gzip
+import importlib.util
 import inspect
+import pkgutil
 import ssl
+import sys
 import zlib
 from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from operator import attrgetter
+from pathlib import Path
 
 import brotli
 import gevent
@@ -104,14 +109,10 @@ def test_raise_for_status_carries_request_and_response():
 
 
 def test_follow_redirects_defaults_to_false_like_httpx():
-    # The default is no redirect following; a 301 response should come back as
-    # a redirect response. We test against a non-redirected URL because the
-    # current engine performs the first redirect attempt even with
-    # max_redirects=0 (an engine-level behaviour tracked separately).
     with wsgiserver(app), Client() as client:
-        response = client.request("GET", BASE)
-        assert not response.is_redirect
-        assert response.is_success
+        response = client.request("GET", f"{BASE}/redirect")
+    assert (response.status_code, response.history) == (301, [])
+    assert response.is_redirect
 
 
 def test_follow_redirects_with_own_request():
@@ -210,29 +211,44 @@ def _encoded_text_app(environ, start_response):
     return [encode(_TEXT.encode())]
 
 
-# each iterator, with what it yields joined into the text of the body
+@contextmanager
+def _stream_with_httpx(url):
+    with Client() as client, client.stream("GET", url) as response:
+        yield response
+
+
+@contextmanager
+def _stream_with_requests(url):
+    with requests.Session() as session, session.get(url, stream=True) as response:
+        yield response
+
+
+# each iterator, with the surface that streams the response and what the
+# iterator yields joined into the text of the body
 _ITERATORS = {
-    "iter_content": lambda r: b"".join(r.iter_content(3)).decode(),
-    "iter_content-decoded": lambda r: "".join(r.iter_content(3, decode_unicode=True)),
-    "iter_bytes": lambda r: b"".join(r.iter_bytes(3)).decode(),
-    "iter_text": lambda r: "".join(r.iter_text(3)),
-    "iter_lines": lambda r: "".join(line + "\n" for line in r.iter_lines()),
-    "iteration": lambda r: b"".join(r).decode(),
+    "requests-iter_content": (
+        _stream_with_requests,
+        lambda r: b"".join(r.iter_content(3)).decode(),
+    ),
+    "requests-iter_content-decoded": (
+        _stream_with_requests,
+        lambda r: "".join(r.iter_content(3, decode_unicode=True)),
+    ),
+    "iter_bytes": (_stream_with_httpx, lambda r: b"".join(r.iter_bytes(3)).decode()),
+    "iter_text": (_stream_with_httpx, lambda r: "".join(r.iter_text(3))),
+    "iter_lines": (_stream_with_httpx, lambda r: "".join(line + "\n" for line in r.iter_lines())),
+    "iteration": (_stream_with_httpx, lambda r: b"".join(r).decode()),
 }
 
 
 @pytest.mark.parametrize("content_first", [False, True], ids=["streamed", "after-content"])
 @pytest.mark.parametrize("encoding", list(_CONTENT_ENCODINGS))
-@pytest.mark.parametrize("iterate", list(_ITERATORS.values()), ids=list(_ITERATORS))
-def test_iterators_undo_the_content_encoding(iterate, encoding, content_first):
+@pytest.mark.parametrize(("stream", "iterate"), list(_ITERATORS.values()), ids=list(_ITERATORS))
+def test_iterators_undo_the_content_encoding(stream, iterate, encoding, content_first):
     """The same decoded body, or the body as received for an unknown coding,
     streamed chunk by chunk or served from the content, which lets the
     iterators run more than once."""
-    with (
-        wsgiserver(_encoded_text_app),
-        Client() as client,
-        client.stream("GET", f"{BASE}/{encoding}") as response,
-    ):
+    with wsgiserver(_encoded_text_app), stream(f"{BASE}/{encoding}") as response:
         if content_first:
             assert response.content == _TEXT.encode()
             assert iterate(response) == _TEXT
@@ -497,6 +513,13 @@ def _describe_response(response, status_error):
         "iter_text": list(response.iter_text(3)),
         "iter_lines": list(response.iter_lines()),
         "raise_for_status": raised,
+        "bool": bool(response),
+        "requests-names": [
+            name
+            for name in ("ok", "raw", "reason", "is_permanent_redirect", "iter_content")
+            if hasattr(response, name)
+        ],
+        "request-body": hasattr(response.request, "body"),
     }
 
 
@@ -878,6 +901,79 @@ def test_names_show_as_names_of_the_package(name):
     module that defines it."""
     expected = "geventhttpclient.auth" if name == "BasicAuth" else "geventhttpclient.httpx"
     assert getattr(httpx, name).__module__ == expected
+
+
+def _get_imported_modules(source, package):
+    """Return the geventhttpclient modules that source, the code of a module
+    of package, imports, also under TYPE_CHECKING. A relative import is
+    resolved against package; a name imported from a package counts as the
+    module of that name where it is one."""
+    imported = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = importlib.util.resolve_name("." * node.level + (node.module or ""), package)
+            for alias in node.names:
+                name = f"{base}.{alias.name}"
+                imported.add(name if name in sys.modules else base)
+    return {name for name in imported if name.split(".")[0] == "geventhttpclient"}
+
+
+def _get_imports_of_module(name):
+    """Return the geventhttpclient modules that the module name imports; a
+    compiled extension imports none."""
+    module = sys.modules[name]
+    path = Path(module.__file__)
+    if path.suffix != ".py":
+        return set()
+    return _get_imported_modules(path.read_text(encoding="utf-8"), module.__package__)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("import geventhttpclient.requests", {"geventhttpclient.requests"}),
+        ("from geventhttpclient.requests import Session", {"geventhttpclient.requests"}),
+        ("from geventhttpclient import requests", {"geventhttpclient.requests"}),
+        ("from ..requests import Session", {"geventhttpclient.requests"}),
+        ("from .. import requests", {"geventhttpclient.requests"}),
+        ("from ..requests.models import RequestsResponse", {"geventhttpclient.requests.models"}),
+        ("from . import _models", {"geventhttpclient.httpx._models"}),
+    ],
+    ids=[
+        "import",
+        "from-module",
+        "from-package",
+        "relative-from-module",
+        "relative-from-package",
+        "relative-from-submodule",
+        "relative-sibling",
+    ],
+)
+def test_imported_modules_are_found(source, expected):
+    """The import graph below sees an import of a module of the httpx
+    package, absolute or relative."""
+    assert _get_imported_modules(source, "geventhttpclient.httpx") == expected
+
+
+def test_httpx_does_not_import_the_requests_interface():
+    """The httpx interface is built on the core: no module it imports,
+    directly or through other modules, belongs to geventhttpclient.requests.
+    The package geventhttpclient, which Python imports before any of its
+    modules, is not followed."""
+    pending = [
+        "geventhttpclient.httpx",
+        *(f"geventhttpclient.httpx.{info.name}" for info in pkgutil.iter_modules(httpx.__path__)),
+    ]
+    reached = set()
+    while pending:
+        name = pending.pop()
+        if name not in reached:
+            reached.add(name)
+            pending.extend(_get_imports_of_module(name) - {"geventhttpclient"})
+    assert "geventhttpclient.httpx._client" in reached
+    assert sorted(name for name in reached if name.startswith("geventhttpclient.requests")) == []
 
 
 def test_codes_match_httpx():
