@@ -40,7 +40,7 @@ repos:
       - id: codespell
 
   - repo: https://github.com/rvben/rumdl-pre-commit
-    rev: v0.4.2
+    rev: v0.4.4
     hooks:
       - id: rumdl-check
         # llhttp is a git submodule (upstream files). pre-commit never traverses
