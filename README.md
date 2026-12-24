@@ -378,6 +378,10 @@ against `ssl_options={"ca_certs": ...}` or the default CA bundle, so a self-sign
 refused unless it is in `ca_certs`. A `verify` option that can switch off the chain verification
 too is discussed in [#302](https://github.com/geventhttpclient/geventhttpclient/issues/302).
 
+The name sent as SNI and checked against the certificate is `ssl_options["server_hostname"]`;
+without it, the host of the `Host` header given to `HTTPClient` when there is an
+`ssl_context_factory`, and the host of the client otherwise.
+
 ## Exceptions
 
 The exceptions of the package live in `geventhttpclient.errors` and are exported from the package

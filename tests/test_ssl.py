@@ -100,11 +100,22 @@ def test_implicit_sni_from_host_in_ssl():
     assert sent_sni == server_host
 
 
-def test_implicit_sni_from_header_in_ssl():
-    server_host, server_port, sent_sni = _get_sni_sent_from_client(
-        headers={"host": "ololo_special_host"},
-    )
-    assert sent_sni == "ololo_special_host"
+@pytest.mark.parametrize(
+    ("client_args", "expected_sni"),
+    [
+        ({"headers": {"host": "ololo_special_host"}}, "ololo_special_host"),
+        ({"headers": {"Host": "ololo_special_host"}}, "ololo_special_host"),
+        ({"headers": {"Host": "ololo_special_host:8443"}}, "ololo_special_host"),
+        # no SNI is sent for an IP address
+        ({"headers": {"Host": "[::1]:8443"}}, None),
+        # the Host header is taken with an ssl_context_factory only
+        ({"headers": {"Host": "ololo_special_host"}, "ssl_context_factory": None}, "some_foo"),
+    ],
+    ids=["lowercase-name", "capitalized-name", "with-port", "ipv6-literal", "no-factory"],
+)
+def test_implicit_sni_from_header_in_ssl(client_args, expected_sni):
+    server_host, server_port, sent_sni = _get_sni_sent_from_client(**client_args)
+    assert sent_sni == expected_sni
 
 
 def test_explicit_sni_in_ssl():
@@ -116,6 +127,7 @@ def test_explicit_sni_in_ssl():
 
 
 def _get_sni_sent_from_client(**additional_client_args):
+    additional_client_args.setdefault("ssl_context_factory", gevent.ssl.create_default_context)
     with sni_checker_server() as ctx:
         server_sock, server_greenlet = ctx
         server_addr, server_port = server_sock.getsockname()[:2]
@@ -135,7 +147,6 @@ def _get_sni_sent_from_client(**additional_client_args):
                 insecure=True,
                 ssl=True,
                 connection_timeout=0.1,
-                ssl_context_factory=gevent.ssl.create_default_context,
                 **additional_client_args,
             )
 

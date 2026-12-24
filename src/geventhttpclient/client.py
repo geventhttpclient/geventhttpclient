@@ -344,11 +344,28 @@ class HTTPClient:
         else:
             self.use_proxy = False
             self._proxy_credentials = None
+        self.version = version
+        self.headers_type = headers_type
+        default_headers = headers_type()
+        default_headers.update(self.DEFAULT_HEADERS)
+        default_headers.update(headers)
+        # a None value leaves the default header of that name out
+        self.default_headers = filter_invalid_fields(default_headers)
         if ssl:
             ssl_options = ssl_options.copy() if ssl_options else {}
         if ssl_options is not None:
+            # With an ssl_context_factory, the host of the Host header is sent
+            # as SNI and checked against the certificate; without one, the host
+            # of the client is. 5e5da16 took the Host header wherever SNI could
+            # be sent, which was only with a factory, as the connection without
+            # one went through ssl.wrap_socket. Since c030842 that connection
+            # gets a default context too, with the host of the client, and
+            # 8d280c3 removed the ssl.wrap_socket path. The difference stays so
+            # that what is verified does not change.
             if ssl_context_factory is not None:
-                requested_hostname = headers.get("host") or self.host
+                host_header = self.default_headers.get("host")
+                # without the port, and an IPv6 literal without its brackets
+                requested_hostname = URL(f"//{host_header}").host if host_header else self.host
                 ssl_options.setdefault("server_hostname", requested_hostname)
             self.ssl = True
             if not self.port:
@@ -390,13 +407,6 @@ class HTTPClient:
                 proxy_user=proxy_user,
                 proxy_password=proxy_password,
             )
-        self.version = version
-        self.headers_type = headers_type
-        default_headers = headers_type()
-        default_headers.update(self.DEFAULT_HEADERS)
-        default_headers.update(headers)
-        # a None value leaves the default header of that name out
-        self.default_headers = filter_invalid_fields(default_headers)
         self.block_size = block_size
 
         scheme = PROTO_HTTPS if self.ssl else PROTO_HTTP
