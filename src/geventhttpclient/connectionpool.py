@@ -364,17 +364,26 @@ def _get_caller_stacklevel() -> int:
     return stacklevel
 
 
-def _check_ssl_options(ssl_options: dict[str, Any], ssl_context: gevent.ssl.SSLContext) -> None:
-    """Refuse an unknown key of ssl_options with a ValueError, and warn about
-    an argument of ssl.wrap_socket whose value the connection does not get.
+def _check_ssl_option_keys(ssl_options: dict[str, Any]) -> None:
+    """Refuse a key of ssl_options that is neither an option nor an argument
+    of ssl.wrap_socket with a ValueError.
     """
-    for key, value in ssl_options.items():
-        if key in _SSL_OPTION_KEYS:
-            continue
-        if key not in _WRAP_SOCKET_OPTIONS:
+    for key in ssl_options:
+        if key not in _SSL_OPTION_KEYS and key not in _WRAP_SOCKET_OPTIONS:
             raise ValueError(
                 f"unknown key {key!r} in ssl_options, use {', '.join(sorted(_SSL_OPTION_KEYS))}"
             )
+
+
+def _warn_about_ignored_ssl_options(
+    ssl_options: dict[str, Any], ssl_context: gevent.ssl.SSLContext
+) -> None:
+    """Warn about an argument of ssl.wrap_socket in ssl_options whose value
+    the connection with ssl_context does not get.
+    """
+    for key, value in ssl_options.items():
+        if key not in _WRAP_SOCKET_OPTIONS:
+            continue
         get_applied_values, hint = _WRAP_SOCKET_OPTIONS[key]
         applied_values = get_applied_values(ssl_context)
         if value not in applied_values:
@@ -441,6 +450,7 @@ def init_ssl_context(
     :return: Configured SSLContext instance
     """
     ssl_options = ssl_options or {}
+    _check_ssl_option_keys(ssl_options)
 
     ssl_context = _create_ssl_context(ssl_context_factory, ca_certs)
 
@@ -458,7 +468,7 @@ def init_ssl_context(
         if option in ssl_options:
             setattr(ssl_context, option, ssl_options[option])
 
-    _check_ssl_options(ssl_options, ssl_context)
+    _warn_about_ignored_ssl_options(ssl_options, ssl_context)
     return ssl_context
 
 

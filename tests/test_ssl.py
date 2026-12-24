@@ -480,8 +480,13 @@ def test_server_without_client_certificate_is_refused():
         ({"keyfile": KEY}, "'keyfile'] needs a certfile"),
         ({"password": ENCRYPTED_KEY_PASSWORD}, "'password'] needs a certfile"),
         ({"check_hostname": False}, "unknown key 'check_hostname' in ssl_options"),
+        # refused before the files are loaded
+        (
+            {"certfile": os.path.join(BASEDIR, "missing.pem"), "cert_file": CERT},
+            "unknown key 'cert_file' in ssl_options",
+        ),
     ],
-    ids=["keyfile-alone", "password-alone", "unknown-key"],
+    ids=["keyfile-alone", "password-alone", "unknown-key", "unknown-key-before-certfile"],
 )
 def test_ssl_options_are_refused(ssl_options, message):
     with pytest.raises(ValueError, match=re.escape(message)):
