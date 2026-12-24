@@ -17,12 +17,25 @@ from geventhttpclient.httpx._exceptions import (
     _raise_translated,
 )
 from geventhttpclient.httpx._status_codes import codes
-from geventhttpclient.requests import RequestsResponse
 from geventhttpclient.response import HTTPSocketResponse
-from geventhttpclient.useragent import CompatRequest
+from geventhttpclient.useragent import (
+    PERMANENT_REDIRECT_RESPONSE_CODES,
+    CompatRequest,
+    CompatResponse,
+    Payload,
+)
 
 
-class Response(RequestsResponse):
+class _RequestWithBody(CompatRequest):
+    """The request of an httpx response, with the ``body`` it had when the
+    httpx surface was built on the requests surface."""
+
+    @property
+    def body(self) -> Payload:
+        return self.payload
+
+
+class Response(CompatResponse):
     """httpx-flavored response: status predicates, httpx iterators and
     an httpx-style ``raise_for_status``.
 
@@ -70,6 +83,42 @@ class Response(RequestsResponse):
         """Raise the errors of a body access as they are: _read_body() and
         readline(), which every body access goes through, translate them."""
         return nullcontext()
+
+    # The names of requests.Response this response had when the httpx surface
+    # was built on the requests surface.
+
+    @property
+    def ok(self) -> bool:
+        return 100 <= self.status_code < 400
+
+    def __bool__(self) -> bool:
+        """A Response is truthy when its status code is below 400."""
+        return self.ok
+
+    @property
+    def reason(self) -> str | None:
+        return self._response.status_message
+
+    @property
+    def is_permanent_redirect(self) -> bool:
+        """True if this Response is one of the permanent redirect codes (301 or 308)."""
+        return "location" in self.headers and self.status_code in PERMANENT_REDIRECT_RESPONSE_CODES
+
+    @property
+    def raw(self) -> HTTPSocketResponse:
+        return self.stream
+
+    def iter_content(
+        self,
+        chunk_size: int = 1,
+        decode_unicode: bool = False,
+    ) -> Iterator[bytes | str]:
+        """Iterate over the body in chunks of ``chunk_size`` bytes, like
+        ``requests.Response.iter_content``; with ``decode_unicode=True``
+        decoded with :attr:`encoding`."""
+        if decode_unicode:
+            return self._iter_content_decoded(chunk_size, self.encoding)
+        return self._iter_content_bytes(chunk_size)
 
     @property
     def reason_phrase(self) -> str:
@@ -237,12 +286,12 @@ class Response(RequestsResponse):
         chunks = self._iter_content_decoded(self._get_chunk_size(chunk_size), self.encoding)
         return _iter_rechunked(chunks, chunk_size)
 
-    def iter_lines(self) -> Iterator[str]:  # type: ignore[override]  # httpx yields str lines
+    def iter_lines(self) -> Iterator[str]:
         """Iterate over the lines of the body decoded with :attr:`encoding`,
         without their line breaks, split like ``str.splitlines``, like httpx."""
         return _iter_split_lines(self.iter_text())
 
-    def raise_for_status(self) -> Response:  # type: ignore[override]  # httpx returns the response
+    def raise_for_status(self) -> Response:
         """Raise :class:`HTTPStatusError` for every status but 2xx, like
         httpx, also for a redirect that was not followed.
 

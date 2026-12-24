@@ -1,14 +1,18 @@
 """Tests for the httpx-compatible interface in geventhttpclient.httpx."""
 
+import ast
 import base64
 import enum
 import gzip
 import inspect
+import pkgutil
 import ssl
+import sys
 import zlib
 from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from operator import attrgetter
+from pathlib import Path
 
 import brotli
 import gevent
@@ -878,6 +882,43 @@ def test_names_show_as_names_of_the_package(name):
     module that defines it."""
     expected = "geventhttpclient.auth" if name == "BasicAuth" else "geventhttpclient.httpx"
     assert getattr(httpx, name).__module__ == expected
+
+
+def _get_imported_modules(module):
+    """Return the geventhttpclient modules the source of module imports, also
+    under TYPE_CHECKING; a name imported from a package counts as the module
+    of that name where it is one. A compiled extension imports none."""
+    path = Path(module.__file__)
+    if path.suffix != ".py":
+        return set()
+    imported = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            for alias in node.names:
+                name = f"{node.module}.{alias.name}"
+                imported.add(name if name in sys.modules else node.module)
+    return {name for name in imported if name.split(".")[0] == "geventhttpclient"}
+
+
+def test_httpx_does_not_import_the_requests_interface():
+    """The httpx interface is built on the core: no module it imports,
+    directly or through other modules, belongs to geventhttpclient.requests.
+    The package geventhttpclient, which Python imports before any of its
+    modules, is not followed."""
+    pending = [
+        "geventhttpclient.httpx",
+        *(f"geventhttpclient.httpx.{info.name}" for info in pkgutil.iter_modules(httpx.__path__)),
+    ]
+    reached = set()
+    while pending:
+        name = pending.pop()
+        if name not in reached:
+            reached.add(name)
+            pending.extend(_get_imported_modules(sys.modules[name]) - {"geventhttpclient"})
+    assert "geventhttpclient.httpx._client" in reached
+    assert sorted(name for name in reached if name.startswith("geventhttpclient.requests")) == []
 
 
 def test_codes_match_httpx():
