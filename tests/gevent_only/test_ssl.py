@@ -2,6 +2,7 @@ import sys
 from ssl import CertificateError
 
 import gevent
+import gevent.ssl
 import pytest
 
 from geventhttpclient import HTTPClient, httpx, requests
@@ -125,3 +126,40 @@ def test_client_certificate_of_ssl_options_reaches_the_server(client_certificate
         )
         assert client.get("/").status_code == 200
         assert b"GET / " in seen.get(timeout=10)
+
+
+def _create_context_failing_inside(cafile=None):
+    """A factory whose own code raises a TypeError, on the path the pool takes."""
+    if cafile is not None:
+        raise TypeError("failed inside the factory")
+    return gevent.ssl.create_default_context()
+
+
+@pytest.mark.parametrize(
+    ("ssl_context_factory", "error"),
+    [
+        (gevent.ssl.create_default_context, None),
+        (lambda: gevent.ssl.SSLContext(gevent.ssl.PROTOCOL_TLS_CLIENT), None),
+        (_create_context_failing_inside, "failed inside the factory"),
+    ],
+    ids=["cafile-parameter", "no-cafile-parameter", "error-inside"],
+)
+def test_ssl_context_factory_gets_the_ca_certs(ssl_context_factory, error):
+    """A factory gets ca_certs as cafile or its context loads them; an error
+    inside the factory is raised, not taken for a missing cafile parameter."""
+    with sslserver(simple_ssl_response) as listener, gevent.Timeout(3):
+
+        def create_client():
+            return HTTPClient(
+                *listener,
+                ssl=True,
+                insecure=True,
+                ssl_context_factory=ssl_context_factory,
+                ssl_options={"ca_certs": CERT},
+            )
+
+        if error is not None:
+            with pytest.raises(TypeError, match=error):
+                create_client()
+            return
+        assert create_client().get("/").status_code == 200

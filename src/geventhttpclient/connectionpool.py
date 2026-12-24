@@ -1,4 +1,5 @@
 import base64
+import inspect
 import os
 import select
 import warnings
@@ -378,6 +379,23 @@ def _load_client_certificate(
     )
 
 
+def _create_ssl_context(
+    ssl_context_factory: Callable[..., gevent.ssl.SSLContext], ca_certs: str | None
+) -> gevent.ssl.SSLContext:
+    """Return a context of ssl_context_factory that trusts ca_certs.
+
+    A factory that takes cafile gets it, the context of any other one loads it.
+    An error raised inside the factory propagates.
+    """
+    try:
+        inspect.signature(ssl_context_factory).bind(cafile=ca_certs)
+    except (TypeError, ValueError):  # no cafile parameter, or no signature to tell
+        ssl_context = ssl_context_factory()
+        ssl_context.load_verify_locations(cafile=ca_certs)
+        return ssl_context
+    return ssl_context_factory(cafile=ca_certs)
+
+
 def init_ssl_context(
     ssl_context_factory: Callable[..., gevent.ssl.SSLContext],
     ca_certs: str | None,
@@ -395,11 +413,7 @@ def init_ssl_context(
     """
     ssl_options = ssl_options or {}
 
-    try:
-        ssl_context = ssl_context_factory(cafile=ca_certs)
-    except TypeError:
-        ssl_context = ssl_context_factory()
-        ssl_context.load_verify_locations(cafile=ca_certs)
+    ssl_context = _create_ssl_context(ssl_context_factory, ca_certs)
 
     ssl_context.check_hostname = check_hostname
     if check_hostname:
