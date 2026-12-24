@@ -484,6 +484,7 @@ def test_session_auth_end_to_end():
 # Surface shared with the new httpx drop-in (see geventhttpclient.httpx)
 # ---------------------------------------------------------------------------
 
+import time as _time
 from datetime import timedelta as _timedelta
 from http.cookiejar import CookieJar as _CookieJar
 
@@ -557,6 +558,24 @@ def test_elapsed_is_a_timedelta():
         response = session.get(f"{_BASE_HTTPX}/target")
     assert isinstance(response.elapsed, _timedelta)
     assert response.elapsed.total_seconds() >= 0
+
+
+class _SlowJSONObject(dict):
+    """A JSON object whose encoding takes 0.2 seconds."""
+
+    def items(self):
+        _time.sleep(0.2)
+        return super().items()
+
+
+def test_elapsed_starts_when_the_request_is_sent():
+    """Like in requests, elapsed leaves out encoding the json body: the wall
+    time of the call exceeds it by the 0.2 seconds of the encoding."""
+    with _wsgiserver_httpx(_shared_app), _Session() as session:
+        started = _time.monotonic()
+        response = session.post(f"{_BASE_HTTPX}/target", json=_SlowJSONObject(a=1))
+        wall = _timedelta(seconds=_time.monotonic() - started)
+    assert response.elapsed < wall - _timedelta(seconds=0.15)
 
 
 def test_response_cookies_collects_set_cookie():

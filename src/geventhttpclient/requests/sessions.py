@@ -1,6 +1,5 @@
 """The Session of the requests interface, like ``requests.sessions``."""
 
-import time
 from contextlib import AbstractContextManager
 from typing import Any, cast
 
@@ -206,7 +205,6 @@ class Session(useragent.UserAgent):
         if json is not None and data:
             raise ValueError("Can send either data or json, not both at once")
 
-        started = time.monotonic()
         response = self._send_request(
             method,
             url,
@@ -218,7 +216,6 @@ class Session(useragent.UserAgent):
             auth_header=request_auth,
             follow_redirects=allow_redirects,
         )
-        response._elapsed = time.monotonic() - started
         if not stream:
             # like requests, read the body unless stream=True, which
             # releases the connection

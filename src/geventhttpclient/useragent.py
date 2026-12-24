@@ -1124,7 +1124,8 @@ class UserAgent:
         A json value other than None is the body, sent with Content-Type
         application/json; auth_header replaces an Authorization header, like
         in requests and httpx. An empty payload sends no body. The errors of
-        sending are raised through :meth:`_translating_errors`.
+        sending are raised through :meth:`_translating_errors`. The elapsed
+        time of the response runs from the send, over redirects and retries.
         """
         if json is not None:
             payload = jsonlib.dumps(json)
@@ -1134,8 +1135,9 @@ class UserAgent:
             # work on a copy, the caller keeps their own headers
             headers = copy_headers(headers)
             headers["Authorization"] = auth_header
+        started = time.monotonic()
         with self._translating_errors():
-            return self.urlopen(
+            response = self.urlopen(
                 url,
                 method=method.upper(),
                 headers=headers,
@@ -1144,6 +1146,8 @@ class UserAgent:
                 params=params,
                 max_redirects=None if follow_redirects else 0,
             )
+        response._elapsed = time.monotonic() - started
+        return response
 
     def _translating_errors(self) -> AbstractContextManager[None]:
         """Return the context that raises the errors of sending a request, its
