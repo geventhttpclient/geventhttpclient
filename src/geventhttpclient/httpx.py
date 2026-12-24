@@ -24,7 +24,6 @@ from geventhttpclient import errors
 from geventhttpclient.auth import BasicAuth, resolve_auth
 from geventhttpclient.header import HeadersDataType, copy_headers
 from geventhttpclient.requests import RequestsResponse, Session
-from geventhttpclient.requests._translate import _copy_proxy_error_fields, _is_redirect_limit
 from geventhttpclient.url import URL, ParamsDataType
 from geventhttpclient.useragent import CompatRequest, FilesInput, Payload
 
@@ -257,11 +256,11 @@ def _translate(
         if error._request is None:
             error._request = request
         return error
+    if isinstance(error, errors.TooManyRedirectsError):
+        translated: HTTPError = TooManyRedirects(str(error), request=request)
+        translated.__cause__ = error
+        return translated
     if isinstance(error, errors.RetriesExceeded):
-        if _is_redirect_limit(error):
-            translated: HTTPError = TooManyRedirects(str(error), request=request)
-            translated.__cause__ = error
-            return translated
         original = getattr(error, "original", None)
         if original is not None:
             # the error of the last attempt says what went wrong
@@ -280,7 +279,8 @@ def _translate(
     if is_body_access and target in (ConnectError, NetworkError):
         target = ReadError
     translated = target(f"{type(error).__name__}: {error}", request=request)
-    _copy_proxy_error_fields(error, translated)
+    if isinstance(error, errors.ProxyError) and isinstance(translated, errors.ProxyError):
+        error.copy_answer_to(translated)
     translated.__cause__ = error
     return translated
 

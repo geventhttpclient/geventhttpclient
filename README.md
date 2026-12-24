@@ -374,6 +374,9 @@ root as well:
 - `RequestError`: raised by `UserAgent` and `Session`; carries the `url`
   - `RetriesExceeded`, `BadStatusCode`, `EmptyResponse`, `UnrewoundBodyError`,
     `UnsupportedRedirectSchemeError`
+  - `TooManyRedirectsError` (a `RetriesExceeded`): a request was redirected more often than its
+    `max_redirects` allow; the requests-compatible `Session` raises its `TooManyRedirects` and
+    `geventhttpclient.httpx` raises `httpx.TooManyRedirects`
   - `ProxyError` (a `ConnectionError` and, as before, a `RuntimeError`): the proxy answered the
     `CONNECT` request with a status other than 2xx, or closed the connection before answering; its
     `status_code` and `status_line` are those of the answer, `None` without one. The

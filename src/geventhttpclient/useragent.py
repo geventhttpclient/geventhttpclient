@@ -29,6 +29,7 @@ from geventhttpclient.errors import BadStatusCode as BadStatusCode  # noqa: PLC0
 from geventhttpclient.errors import (
     ContentDecodingError,
     StreamConsumedError,
+    TooManyRedirectsError,
     _resolve_deprecated_name,
 )
 from geventhttpclient.errors import EmptyResponse as EmptyResponse  # noqa: PLC0414
@@ -933,7 +934,7 @@ class UserAgent:
                         else:
                             return ret
             else:
-                e = RetriesExceeded(url, f"Redirection limit reached ({self.max_redirects})")  # type: ignore[misc]
+                e = TooManyRedirectsError(url, f"Redirection limit reached ({max_redirects})")  # type: ignore[misc]
                 # the last redirect response, which the limit refused to follow
                 e.response = resp  # type: ignore[attr-defined,misc]
                 last_error = self._handle_error(e, url=url)  # type: ignore[misc]
