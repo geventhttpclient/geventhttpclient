@@ -906,16 +906,17 @@ class UserAgent:
         """
         if (
             isinstance(e, socket.timeout)
-            or isinstance(e, socket.error)
-            and e.errno
-            in {
-                errno.ETIMEDOUT,
-                errno.ENOLINK,
-                errno.ENOENT,
-                errno.EPIPE,
-            }
-            or isinstance(e, ssl.SSLError)
-            and "read operation timed out" in str(e)
+            or (
+                isinstance(e, socket.error)
+                and e.errno
+                in {
+                    errno.ETIMEDOUT,
+                    errno.ENOLINK,
+                    errno.ENOENT,
+                    errno.EPIPE,
+                }
+            )
+            or (isinstance(e, ssl.SSLError) and "read operation timed out" in str(e))
             or isinstance(e, EmptyResponse)
         ):
             return e

@@ -42,10 +42,10 @@ class Timeout:
         self,
         timeout: TimeoutTypes | _Unset = _UNSET,
         *,
-        connect: float | None | _Unset = _UNSET,
-        read: float | None | _Unset = _UNSET,
-        write: float | None | _Unset = _UNSET,
-        pool: float | None | _Unset = _UNSET,
+        connect: float | _Unset | None = _UNSET,
+        read: float | _Unset | None = _UNSET,
+        write: float | _Unset | None = _UNSET,
+        pool: float | _Unset | None = _UNSET,
     ) -> None:
         if isinstance(timeout, Timeout):
             if not all(value is _UNSET for value in (connect, read, write, pool)):

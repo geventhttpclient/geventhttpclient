@@ -463,7 +463,7 @@ def test_redirect():
     with wsgiserver(check_redirect()):
         resp = UserAgent().urlopen(LISTENER_URL)
         assert resp.status_code == 200
-        assert b"redirected" == resp.content
+        assert resp.content == b"redirected"
 
 
 @pytest.mark.parametrize(
@@ -832,7 +832,7 @@ def test_redirect_308():
     with wsgiserver(check_redirect_308()):
         resp = UserAgent().urlopen(LISTENER_URL)
         assert resp.status_code == 200
-        assert b"redirected_308" == resp.content
+        assert resp.content == b"redirected_308"
 
 
 @pytest.mark.parametrize(
@@ -946,14 +946,14 @@ def test_content_of_a_head_response_with_content_encoding(encoding):
 def test_cookiejar():
     with wsgiserver(set_cookie()):
         useragent = UserAgent(cookiejar=CookieJar())
-        assert b"" == useragent.urlopen(LISTENER_URL).read()
+        assert useragent.urlopen(LISTENER_URL).read() == b""
 
 
 def test_cookiejar_response_error():
     with wsgiserver(set_cookie_401()):
         useragent = UserAgent(cookiejar=CookieJar())
         with pytest.raises(BadStatusCode):
-            assert b"" == useragent.urlopen(LISTENER_URL)
+            assert useragent.urlopen(LISTENER_URL) == b""
 
         assert (
             next(cookie for cookie in useragent.cookiejar if cookie.name == "testcookie").value

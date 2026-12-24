@@ -1197,7 +1197,7 @@ def test_build_request_rejects_protocol_relative_request_uri():
 
 def test_send_retry_is_limited_to_idempotent_methods():
     """RFC 9110 section 9.2.1: exactly these methods are idempotent."""
-    assert IDEMPOTENT_METHODS == {"GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"}
+    assert IDEMPOTENT_METHODS == {"GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"}  # noqa: SIM300 the constant is the value under test
     assert is_idempotent("GET")
     assert is_idempotent("put")
     assert not is_idempotent("POST")
