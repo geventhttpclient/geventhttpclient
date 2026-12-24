@@ -109,14 +109,10 @@ def test_raise_for_status_carries_request_and_response():
 
 
 def test_follow_redirects_defaults_to_false_like_httpx():
-    # The default is no redirect following; a 301 response should come back as
-    # a redirect response. We test against a non-redirected URL because the
-    # current engine performs the first redirect attempt even with
-    # max_redirects=0 (an engine-level behaviour tracked separately).
     with wsgiserver(app), Client() as client:
-        response = client.request("GET", BASE)
-        assert not response.is_redirect
-        assert response.is_success
+        response = client.request("GET", f"{BASE}/redirect")
+    assert (response.status_code, response.history) == (301, [])
+    assert response.is_redirect
 
 
 def test_follow_redirects_with_own_request():
