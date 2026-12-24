@@ -375,8 +375,7 @@ the `CONNECT` request opens the tunnel; any other answer raises `ProxyError`.
 `insecure=True` (on `HTTPClient`, `UserAgent`, `HTTPClientPool` and the `Session` of the requests
 surface) switches off only the check of the host name. The certificate chain is still verified,
 against `ssl_options={"ca_certs": ...}` or the default CA bundle, so a self-signed certificate is
-refused unless it is in `ca_certs`. A `verify` option that can switch off the chain verification
-too is discussed in [#302](https://github.com/geventhttpclient/geventhttpclient/issues/302).
+refused unless it is in `ca_certs`.
 
 The name sent as SNI and checked against the certificate is `ssl_options["server_hostname"]`;
 without it, the host of the `Host` header given to `HTTPClient` when there is an
