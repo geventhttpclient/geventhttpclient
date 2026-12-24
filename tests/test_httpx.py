@@ -8,6 +8,7 @@ from datetime import timedelta
 import brotli
 import gevent
 import gevent.event
+import httpx as httpx_library
 import pytest
 
 from geventhttpclient import errors, httpx, requests
@@ -22,7 +23,14 @@ from geventhttpclient.httpx import (
     TooManyRedirects,
 )
 from geventhttpclient.useragent import UserAgent
-from tests.common import LISTENER, dead_port_url, read_headers, server, wsgiserver
+from tests.common import (
+    LISTENER,
+    answering_handler,
+    dead_port_url,
+    read_headers,
+    server,
+    wsgiserver,
+)
 
 BASE = f"http://127.0.0.1:{LISTENER[1]}"
 
@@ -450,6 +458,45 @@ def test_elapsed_and_cookies_are_inherited_from_requests_surface():
         assert {cookie.name for cookie in response.cookies} == {"a", "b"}
 
 
+_MIRRORED_EXCEPTIONS = [
+    "HTTPError",
+    "RequestError",
+    "HTTPStatusError",
+    "TransportError",
+    "NetworkError",
+    "ConnectError",
+    "ReadError",
+    "WriteError",
+    "ProtocolError",
+    "LocalProtocolError",
+    "RemoteProtocolError",
+    "ProxyError",
+    "UnsupportedProtocol",
+    "TimeoutException",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "WriteTimeout",
+    "PoolTimeout",
+    "TooManyRedirects",
+    "DecodingError",
+    "InvalidURL",
+    "StreamError",
+    "StreamConsumed",
+]
+
+
+@pytest.mark.parametrize("name", _MIRRORED_EXCEPTIONS)
+def test_exception_hierarchy_matches_httpx(name):
+    ours = getattr(httpx, name)
+    theirs = getattr(httpx_library, name)
+    assert name in httpx.__all__
+    assert {other for other in _MIRRORED_EXCEPTIONS if issubclass(ours, getattr(httpx, other))} == {
+        other for other in _MIRRORED_EXCEPTIONS if issubclass(theirs, getattr(httpx_library, other))
+    }
+    for builtin in (OSError, ValueError, TypeError, RuntimeError):
+        assert issubclass(ours, builtin) or not issubclass(theirs, builtin)
+
+
 _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
 
 
@@ -463,9 +510,11 @@ _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
         ("GET", lambda: f"https://127.0.0.1:{LISTENER[1]}/", _TIMEOUTS, ConnectTimeout),
         ("GET", lambda: BASE, _TIMEOUTS, ReadTimeout),
         ("POST", lambda: BASE, _TIMEOUTS, ReadTimeout),
-        ("GET", lambda: f"127.0.0.1:{LISTENER[1]}/", {}, InvalidURL),
-        ("GET", lambda: f"ftp://127.0.0.1:{LISTENER[1]}/", {}, InvalidURL),
+        ("GET", lambda: f"127.0.0.1:{LISTENER[1]}/", {}, httpx.UnsupportedProtocol),
+        ("GET", lambda: f"ftp://127.0.0.1:{LISTENER[1]}/", {}, httpx.UnsupportedProtocol),
         ("GET", lambda: "http://127.0.0.1:99999/", {}, InvalidURL),
+        # an IPv6 address has no IPv4 address to resolve to
+        ("GET", lambda: f"http://[::1]:{LISTENER[1]}/", {"disable_ipv6": True}, ConnectError),
     ],
     ids=[
         "refused",
@@ -475,15 +524,124 @@ _TIMEOUTS = {"timeout": (0.1, 0.1), "max_retries": 1}
         "missing-scheme",
         "unsupported-scheme",
         "invalid-url",
+        "unresolvable-host",
     ],
 )
 def test_engine_errors_are_translated(method, make_url, client_kwargs, expected):
     release = gevent.event.Event()
 
     with server(lambda sock, addr: release.wait(5)):
-        with Client(**client_kwargs) as client, pytest.raises(expected):
+        with Client(**client_kwargs) as client, pytest.raises(expected) as raised:
             client.request(method, make_url())
         release.set()
+    assert type(raised.value) is expected
+
+
+def _get(client, head_read):
+    return client.get(BASE)
+
+
+_TRUNCATED_BODY = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"
+
+_BODY_ACCESSES = {
+    "read": lambda response: response.read(),
+    "content": lambda response: response.content,
+    "text": lambda response: response.text,
+    "json": lambda response: response.json(),
+    "iter-bytes": lambda response: list(response.iter_bytes()),
+    "iter-text": lambda response: list(response.iter_text()),
+    "iter-lines": lambda response: list(response.iter_lines()),
+    "iter-raw": lambda response: list(response.iter_raw()),
+}
+
+
+def _post_unread_body(client, head_read):
+    # 64 MiB is more than the socket buffers of both sides take
+    client.post(BASE, content=b"x" * (64 * 1024 * 1024))
+
+
+def _get_and_access_body(name):
+    def access(client, head_read):
+        response = client.get(BASE)
+        head_read.set()
+        _BODY_ACCESSES[name](response)
+
+    return access
+
+
+@pytest.mark.parametrize(
+    ("raw", "after", "access", "expected", "cause"),
+    [
+        (
+            b"HTTP/1.1 302 Found\r\nLocation: ftp://127.0.0.1/\r\nContent-Length: 0\r\n\r\n",
+            "close",
+            _get,
+            httpx.UnsupportedProtocol,
+            errors.UnsupportedRedirectSchemeError,
+        ),
+        (
+            b"HTTP/1.1 abc\r\n\r\n",
+            "close",
+            _get,
+            httpx.RemoteProtocolError,
+            errors.HTTPParseError,
+        ),
+        (b"", "close", _get, httpx.RemoteProtocolError, errors.HTTPConnectionClosed),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+            "close",
+            _get,
+            httpx.RemoteProtocolError,
+            errors.HTTPParseError,
+        ),
+        *[
+            (
+                _TRUNCATED_BODY,
+                "close",
+                _get_and_access_body(name),
+                httpx.RemoteProtocolError,
+                errors.HTTPParseError,
+            )
+            for name in _BODY_ACCESSES
+        ],
+        (_TRUNCATED_BODY, "stall", _get_and_access_body("read"), ReadTimeout, TimeoutError),
+        (b"", "stall", _post_unread_body, httpx.WriteTimeout, errors.RetriesExceeded),
+        (
+            _TRUNCATED_BODY,
+            "reset",
+            _get_and_access_body("read"),
+            httpx.ReadError,
+            ConnectionResetError,
+        ),
+    ],
+    ids=[
+        "redirect-to-ftp",
+        "bad-status-line",
+        "closed-before-answer",
+        "bad-chunk-size",
+        *[f"body-cut-off-{name}" for name in _BODY_ACCESSES],
+        "body-read-timeout",
+        "write-timeout",
+        "body-reset",
+    ],
+)
+def test_answer_errors_are_translated(raw, after, access, expected, cause):
+    """The error of the engine is the __cause__."""
+    head_read = gevent.event.Event()
+    handler, release = answering_handler(raw, after, head_read)
+    with (
+        server(handler),
+        Client(network_timeout=0.1, max_retries=0, follow_redirects=True) as client,
+        gevent.Timeout(5),
+    ):
+        with pytest.raises(expected) as raised:
+            access(client, head_read)
+        release.set()
+    error = raised.value
+    assert type(error) is expected
+    assert type(error.__cause__) is cause
+    # UserAgent attaches no request to the error of a refused redirect
+    assert (error.request is not None) is (cause is not errors.UnsupportedRedirectSchemeError)
 
 
 @pytest.mark.parametrize(
@@ -508,6 +666,24 @@ def test_invalid_request_raises_its_own_error(client_class, kwargs, expected):
     with client_class() as client, pytest.raises(expected) as raised:
         client.request("POST", BASE, **kwargs)
     assert not isinstance(raised.value, (HTTPError, requests.RequestException))
+
+
+@pytest.mark.parametrize(
+    ("client_class", "expected"),
+    [(Client, errors.PoolClosedError), (requests.Session, requests.ConnectionError)],
+    ids=["httpx", "requests"],
+)
+def test_closed_pool_raises_pool_closed_error(client_class, expected):
+    """httpx raises a RuntimeError for a closed client, which PoolClosedError
+    is; requests raises a ConnectionError for the closed pool of urllib3."""
+    with client_class() as client:
+        client.clientpool.get_client(BASE).close()
+        with pytest.raises(expected) as raised:
+            client.request("GET", BASE)
+    error = raised.value
+    assert type(error) is expected
+    pool_closed = error if expected is errors.PoolClosedError else error.__cause__
+    assert type(pool_closed) is errors.PoolClosedError
 
 
 @pytest.mark.parametrize("client_class", [Client, requests.Session], ids=["httpx", "requests"])

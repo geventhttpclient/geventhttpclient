@@ -3,7 +3,7 @@ import base64
 import gevent
 import pytest
 
-from geventhttpclient import HTTPClient, httplib
+from geventhttpclient import HTTPClient, errors, httplib, httpx, requests
 from tests.common import LISTENER, server
 from tests.test_ssl import CERT
 
@@ -49,15 +49,18 @@ def read_request(sock):
     return data
 
 
-def reject_proxy_handler():
-    """Reject any CONNECT request with a 407 response."""
+PROXY_AUTHENTICATION_REQUIRED = (
+    b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="proxy"\r\n\r\n'
+)
+
+
+def refusing_proxy_handler(answer):
+    """Answer any CONNECT request with answer, then close the connection; an
+    empty answer closes it without answering."""
 
     def handler(sock, addr):
         read_request(sock)
-        sock.sendall(
-            b"HTTP/1.1 407 Proxy Authentication Required\r\n"
-            b'Proxy-Authenticate: Basic realm="proxy"\r\n\r\n'
-        )
+        sock.sendall(answer)
         sock.close()
 
     return handler
@@ -88,22 +91,68 @@ def test_plain_http_via_proxy_with_auth():
         assert response.read() == b"proxied!"
 
 
-def test_proxy_auth_rejected():
-    with server(reject_proxy_handler()):
-        client = proxy_client(
-            port=443,
-            ssl=True,
-            insecure=True,
-            ssl_options={"ca_certs": CERT},
-            proxy_user="user",
-            proxy_password="wrong",
-        )
-        with pytest.raises(RuntimeError, match="407"):
-            client.get("/path")
+def _get_with_client(**proxy_kw):
+    client = proxy_client(
+        port=443, ssl=True, insecure=True, ssl_options={"ca_certs": CERT}, **proxy_kw
+    )
+    client.get("/path")
+
+
+def _get_with_agent(agent_type):
+    def get(**proxy_kw):
+        with agent_type(
+            proxy_host=LISTENER[0], proxy_port=LISTENER[1], insecure=True, **proxy_kw
+        ) as agent:
+            agent.get(f"https://{TARGET_HOST}/path")
+
+    return get
+
+
+@pytest.mark.parametrize(
+    ("get", "expected"),
+    [
+        (_get_with_client, errors.ProxyError),
+        (_get_with_agent(requests.Session), requests.ProxyError),
+        (_get_with_agent(httpx.Client), httpx.ProxyError),
+    ],
+    ids=["client", "requests", "httpx"],
+)
+@pytest.mark.parametrize(
+    ("answer", "status_code"),
+    [
+        (PROXY_AUTHENTICATION_REQUIRED, 407),
+        (b"HTTP/1.1 403 Forbidden\r\n\r\n", 403),
+        (b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n", 502),
+        (b"", None),
+    ],
+    ids=["407", "403", "502", "closed"],
+)
+def test_proxy_connect_refused(get, expected, answer, status_code):
+    """A surface raises its ProxyError, with the one of the pool as its
+    cause; both carry the answer of the proxy."""
+    with (
+        server(refusing_proxy_handler(answer)),
+        gevent.Timeout(5),
+        pytest.raises(expected) as raised,
+    ):
+        get(proxy_user="user", proxy_password="wrong")
+    error = raised.value
+    assert type(error) is expected
+    assert isinstance(error, errors.ProxyError)
+    status_line = answer.split(b"\r\n", 1)[0].decode() or None
+    for proxy_error in (error, error.__cause__ or error):
+        assert proxy_error.url == f"{TARGET_HOST}:443"
+        assert proxy_error.status_code == status_code
+        assert proxy_error.status_line == status_line
+    if expected is errors.ProxyError:
+        assert error.__cause__ is None
+    else:
+        assert type(error.__cause__) is errors.ProxyError
+        assert str(error) == str(error.__cause__)
 
 
 def test_httplib_proxy_auth_rejected():
-    with server(reject_proxy_handler()), gevent.Timeout(5):
+    with server(refusing_proxy_handler(PROXY_AUTHENTICATION_REQUIRED)), gevent.Timeout(5):
         connection = httplib.HTTPConnection(*LISTENER)
         connection.set_tunnel(TARGET_HOST, 443)
         with pytest.raises(OSError, match="407"):

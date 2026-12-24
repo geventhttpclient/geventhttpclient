@@ -109,12 +109,12 @@ Errors are raised as the exceptions of `requests`, from `geventhttpclient.reques
 names and bases: `RequestException` (an `OSError`, with `.request` and `.response`),
 `ConnectionError`, `SSLError`, `Timeout`, `ConnectTimeout` (a `ConnectionError` and a `Timeout`),
 `ReadTimeout`, `TooManyRedirects`, `MissingSchema`, `InvalidSchema`, `InvalidURL`,
-`ChunkedEncodingError`, `ContentDecodingError`, `StreamConsumedError`, `UnrewindableBodyError` and
-`JSONDecodeError`; `raise_for_status()` raises `HTTPError`, which is a `BadStatusCode` too. The
-error of the engine is the `__cause__`. A class for which the package has an exception of its own,
-like `ContentDecodingError` or `InvalidURL`, derives from that one too. An invalid argument, like a
-header value with a line break, raises a `ValueError` or `TypeError` as it is, and there is no
-`ProxyError`: a failed proxy tunnel raises a `RuntimeError`.
+`ChunkedEncodingError`, `ContentDecodingError`, `StreamConsumedError`, `UnrewindableBodyError`,
+`ProxyError` and `JSONDecodeError`; `raise_for_status()` raises `HTTPError`, which is a
+`BadStatusCode` too. The error of the engine is the `__cause__`. A class for which the package has
+an exception of its own, like `ContentDecodingError`, `InvalidURL` or `ProxyError`, derives from
+that one too. An invalid argument, like a header value with a line break, raises a `ValueError` or
+`TypeError` as it is.
 
 ```python
 from geventhttpclient.requests import ConnectionError, Session, Timeout
@@ -144,6 +144,19 @@ Limitations: per-request options are not plumbed through (the engine is configur
 level); HTTP/2 and mounts are out of scope.
 
 A header whose value is `None` raises a `TypeError`, like in `httpx`.
+
+Errors are raised as the exceptions of `httpx`, from `geventhttpclient.httpx`, with the same names
+and bases: `HTTPError`, `RequestError`, `TransportError`, `NetworkError` (`ConnectError`,
+`ReadError`, `WriteError`), `ProtocolError` (`LocalProtocolError`, `RemoteProtocolError`),
+`ProxyError`, `UnsupportedProtocol`, `TimeoutException` (`ConnectTimeout`, `ReadTimeout`,
+`WriteTimeout`, `PoolTimeout`), `TooManyRedirects`, `DecodingError`, `HTTPStatusError`, `InvalidURL`
+(no `HTTPError`, like in `httpx`), `StreamError` and `StreamConsumed`. The error of the engine is
+the `__cause__`. Like in `httpx`, a URL without a scheme or with one other than `http` and `https`,
+also in a redirect, raises `UnsupportedProtocol`, and a URL that cannot be parsed `InvalidURL`. A
+failed TLS handshake raises `ConnectError`, a malformed or cut off response `RemoteProtocolError`,
+a request that the server does not read in time `WriteTimeout`.
+The body accesses, `read()`, `.content`, `.text`, `.json()` and the iterators, raise these
+exceptions too: a timeout `ReadTimeout`, a broken connection `ReadError`.
 
 ### http.client / httplib
 
@@ -320,7 +333,8 @@ client = HTTPClient(
 )
 ```
 
-The same keyword arguments are accepted by `UserAgent` and `HTTPClientPool`.
+The same keyword arguments are accepted by `UserAgent` and `HTTPClientPool`. Any 2xx answer to
+the `CONNECT` request opens the tunnel; any other answer raises `ProxyError`.
 
 ## Exceptions
 
@@ -332,6 +346,15 @@ root as well:
   - `HTTPProtocolViolationError`: the server sent data after the end of the response
 - `ConnectTimeoutError` (a `TimeoutError`): connecting, including a proxy tunnel and the TLS
   handshake, timed out
+- `WriteTimeoutError` (a `TimeoutError`): sending the request, its body included, timed out;
+  `geventhttpclient.httpx` raises `httpx.WriteTimeout`, and the requests-compatible `Session` its
+  `ReadTimeout`, as requests has no class for it
+- `HostResolutionError` (a `socket.gaierror`): the host or the proxy resolved to no address; the
+  requests-compatible `Session` raises its `ConnectionError`, `geventhttpclient.httpx` raises
+  `httpx.ConnectError`, as for any failed name resolution
+- `PoolClosedError` (a `RuntimeError`): a request on a closed client, also one that waited for a
+  connection while the client was closed; the requests-compatible `Session` raises its
+  `ConnectionError`, `geventhttpclient.httpx` raises it as it is, like httpx a `RuntimeError`
 - `InvalidURL` (a `ValueError`): a URL cannot be requested: it has no host, a bad port or IPv6
   address, or an invalid percent-escape sequence. It is raised before anything is sent
   - `MissingSchemeError`, `UnsupportedSchemeError`: the URL has no scheme, or one other than `http`
@@ -339,6 +362,11 @@ root as well:
 - `RequestError`: raised by `UserAgent` and `Session`; carries the `url`
   - `RetriesExceeded`, `BadStatusCode`, `EmptyResponse`, `UnrewoundBodyError`,
     `UnsupportedRedirectSchemeError`
+  - `ProxyError` (a `ConnectionError` and, as before, a `RuntimeError`): the proxy answered the
+    `CONNECT` request with a status other than 2xx, or closed the connection before answering; its
+    `status_code` and `status_line` are those of the answer, `None` without one. The
+    requests-compatible `Session` raises its `ProxyError` and `geventhttpclient.httpx` raises
+    `httpx.ProxyError`, both subclasses
 - `ContentDecodingError` (a `ValueError`): the body of a response cannot be decoded from its gzip,
   deflate or br content coding; `geventhttpclient.httpx` raises `httpx.DecodingError` and
   `geventhttpclient.requests` its `ContentDecodingError`. A body with an unknown content coding is

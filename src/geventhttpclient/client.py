@@ -17,6 +17,7 @@ from geventhttpclient.errors import (
     InvalidURL,
     MissingSchemeError,
     UnsupportedSchemeError,
+    WriteTimeoutError,
 )
 from geventhttpclient.header import (
     Headers,
@@ -612,6 +613,8 @@ class HTTPClient:
             pre_buffered = b""
             request_body_unsent = False
             send_broken = False
+            # a timeout while waiting for the 100 Continue is no write timeout
+            awaiting_continue = False
             try:
                 # the request head speaks latin-1, like the response header
                 # decoding and http.client; characters outside latin-1 fail
@@ -619,6 +622,7 @@ class HTTPClient:
                 _request = request.encode("latin-1")
                 if expect_continue:
                     sock.sendall(_request)
+                    awaiting_continue = True
                     try:
                         remainder, final_data = self._wait_for_continue_response(sock, method)
                     except HTTPConnectionClosed:
@@ -630,6 +634,7 @@ class HTTPClient:
                             attempts_left -= 1
                             continue
                         raise
+                    awaiting_continue = False
                     if final_data is not None:
                         # the server rejected the request without an interim
                         # response, return it and do not send the body
@@ -670,6 +675,10 @@ class HTTPClient:
                 # sending as ECONNABORTED (WSAECONNABORTED)
                 if e.errno not in (errno.ECONNRESET, errno.EPIPE, errno.ECONNABORTED):
                     self._connection_pool.release_socket(sock)
+                    if isinstance(e, TimeoutError) and not awaiting_continue:
+                        write_timeout = WriteTimeoutError("sending the request timed out")
+                        _note_body_started(write_timeout, body_started)
+                        raise write_timeout from e
                     raise
                 # The connection broke while the request was being sent. The
                 # server may have rejected the request early (e.g. 401/403 on

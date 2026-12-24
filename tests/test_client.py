@@ -22,6 +22,7 @@ from geventhttpclient.client import (
     is_idempotent,
 )
 from geventhttpclient.connectionpool import ConnectionPool
+from geventhttpclient.errors import PoolClosedError
 from geventhttpclient.header import Headers
 from geventhttpclient.response import HTTPConnectionClosed
 from tests.common import (
@@ -1011,10 +1012,10 @@ def test_closed_client_refuses_requests_and_frees_the_pool_slot():
         assert not waiting.ready()
         client.close()
         response.release()
-        with pytest.raises(RuntimeError):
+        with pytest.raises(PoolClosedError):
             waiting.get()
         for _ in range(2):
-            with pytest.raises(RuntimeError):
+            with pytest.raises(PoolClosedError):
                 client.get("/")
         assert_pool_slot_is_free(client)
 

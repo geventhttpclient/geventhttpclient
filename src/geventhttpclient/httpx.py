@@ -13,15 +13,22 @@ Not every httpx feature has an equivalent here. Per-request ``auth``,
 from __future__ import annotations
 
 import json as jsonlib
+import socket
+import ssl
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 from urllib.parse import urljoin
 
 from geventhttpclient import errors
 from geventhttpclient.auth import BasicAuth, resolve_auth
 from geventhttpclient.header import HeadersDataType, copy_headers
-from geventhttpclient.requests import RequestsResponse, Session, _is_redirect_limit
+from geventhttpclient.requests import (
+    RequestsResponse,
+    Session,
+    _copy_proxy_error_fields,
+    _is_redirect_limit,
+)
 from geventhttpclient.url import URL, ParamsDataType
 from geventhttpclient.useragent import CompatRequest, FilesInput, Payload
 
@@ -34,10 +41,14 @@ __all__ = [
     "HTTPError",
     "HTTPStatusError",
     "InvalidURL",
+    "LocalProtocolError",
     "NetworkError",
     "PoolTimeout",
+    "ProtocolError",
+    "ProxyError",
     "ReadError",
     "ReadTimeout",
+    "RemoteProtocolError",
     "RequestError",
     "Response",
     "StreamConsumed",
@@ -45,6 +56,7 @@ __all__ = [
     "TimeoutException",
     "TooManyRedirects",
     "TransportError",
+    "UnsupportedProtocol",
     "WriteError",
     "WriteTimeout",
     "delete",
@@ -109,20 +121,46 @@ class TransportError(RequestError):
     """The connection failed at the transport level."""
 
 
-class ConnectError(TransportError):
+class NetworkError(TransportError):
+    """The connection failed or broke."""
+
+
+class ConnectError(NetworkError):
     """The TCP/TLS connection could not be established."""
 
 
-class ReadError(TransportError):
+class ReadError(NetworkError):
     """The connection broke while reading the response."""
 
 
-class WriteError(TransportError):
+class WriteError(NetworkError):
     """The connection broke while sending the request."""
 
 
-class NetworkError(TransportError):
-    """A network error that is neither clearly connect nor read/write."""
+class ProtocolError(TransportError):
+    """A side of the connection violated HTTP."""
+
+
+class LocalProtocolError(ProtocolError):
+    """The request would violate HTTP. Not raised: like everywhere in the
+    package, a request that cannot be sent raises a ValueError or TypeError
+    before anything is sent."""
+
+
+class RemoteProtocolError(ProtocolError):
+    """The server sent a response that violates HTTP."""
+
+
+class ProxyError(TransportError, errors.ProxyError):
+    """The proxy did not open the tunnel of a CONNECT request. It is an
+    errors.ProxyError too, with the url, status_code and status_line of the
+    error it translates."""
+
+
+class UnsupportedProtocol(TransportError, errors.UnsupportedSchemeError):
+    """The URL, also the one of a redirect, has no scheme or one other than
+    http and https. Unlike in httpx, it is an errors.UnsupportedSchemeError
+    too, and so a ValueError."""
 
 
 class TimeoutException(TransportError):
@@ -157,9 +195,10 @@ class DecodingError(RequestError, errors.ContentDecodingError):
     """
 
 
-class InvalidURL(HTTPError, errors.InvalidURL):
-    """The URL could not be parsed or has no http or https scheme or no host.
-    Unlike in httpx, it is a ValueError too."""
+class InvalidURL(errors.InvalidURL):
+    """The URL could not be parsed: a bad port, a bad IPv6 address or no
+    host. Like in httpx, it is no HTTPError; unlike in httpx, it is a
+    ValueError."""
 
 
 class StreamError(RuntimeError):
@@ -174,8 +213,10 @@ class StreamConsumed(StreamError, errors.StreamConsumedError):
 
 # The errors of the engine that _translate turns into the httpx hierarchy. Any
 # other error, like a ValueError for a header value or the gevent.Timeout of
-# the caller, is raised as it is. errors.RequestError is the base class of the
-# engine's request errors, not the httpx-named RequestError above.
+# the caller, is raised as it is; so is errors.PoolClosedError, a RuntimeError
+# like the one httpx raises for a closed client. errors.RequestError is the
+# base class of the engine's request errors, not the httpx-named RequestError
+# above.
 _ENGINE_ERRORS: tuple[type[Exception], ...] = (
     OSError,
     errors.HTTPParseError,
@@ -184,20 +225,38 @@ _ENGINE_ERRORS: tuple[type[Exception], ...] = (
 )
 
 _TRANSLATIONS: tuple[tuple[type[Exception], type[HTTPError]], ...] = (
+    (errors.ProxyError, ProxyError),
     (errors.ConnectTimeoutError, ConnectTimeout),
+    (errors.WriteTimeoutError, WriteTimeout),
     (TimeoutError, ReadTimeout),
     (errors.BadStatusCode, HTTPStatusError),
     (errors.RetriesExceeded, TransportError),
     (errors.UnrewoundBodyError, TransportError),
-    (errors.UnsupportedRedirectSchemeError, TransportError),
-    (errors.InvalidURL, InvalidURL),
+    (errors.MissingSchemeError, UnsupportedProtocol),
+    (errors.UnsupportedSchemeError, UnsupportedProtocol),
+    (errors.UnsupportedRedirectSchemeError, UnsupportedProtocol),
+    # a malformed response, or a connection closed before its end
+    (errors.HTTPParseError, RemoteProtocolError),
+    # the TLS handshake failed, a certificate that does not verify included
+    (ssl.SSLError, ConnectError),
     # the builtin ConnectionError, an OSError such as a refused connection
     (ConnectionError, ConnectError),
+    # a failed name resolution, HostResolutionError included
+    (socket.gaierror, ConnectError),
 )
 
 
-def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError:
-    """Wrap one of the engine's errors into the httpx-named hierarchy."""
+def _translate(
+    error: BaseException, request: CompatRequest | None, *, is_body_access: bool = False
+) -> HTTPError | InvalidURL:
+    """Wrap one of the engine's errors into the httpx-named hierarchy.
+
+    is_body_access tells that the error comes from reading the body of a
+    response; like in httpx, a broken connection is then a ReadError. request
+    defaults to the one the engine attached to the error.
+    """
+    if request is None:
+        request = getattr(error, "request", None)
     if isinstance(error, HTTPError):
         if error._request is None:
             error._request = request
@@ -210,18 +269,32 @@ def _translate(error: BaseException, request: CompatRequest | None) -> HTTPError
         original = getattr(error, "original", None)
         if original is not None:
             # the error of the last attempt says what went wrong
-            translated = _translate(original, request)
-            translated.__cause__ = error
-            return translated
-    for base, target in _TRANSLATIONS:
-        if isinstance(error, base):
-            translated = target(f"{type(error).__name__}: {error}", request=request)
-            translated.__cause__ = error
-            return translated
-    # OSError covers EPIPE, ECONNRESET and the like
-    translated = NetworkError(f"{type(error).__name__}: {error}", request=request)
+            translated_original = _translate(original, request, is_body_access=is_body_access)
+            translated_original.__cause__ = error
+            return translated_original
+    target = next((target for base, target in _TRANSLATIONS if isinstance(error, base)), None)
+    if target is None and isinstance(error, errors.InvalidURL):
+        # like in httpx, an InvalidURL is no HTTPError and has no request
+        invalid_url = InvalidURL(f"{type(error).__name__}: {error}")
+        invalid_url.__cause__ = error
+        return invalid_url
+    if target is None:
+        # OSError covers EPIPE, ECONNRESET and the like
+        target = NetworkError
+    if is_body_access and target in (ConnectError, NetworkError):
+        target = ReadError
+    translated = target(f"{type(error).__name__}: {error}", request=request)
+    _copy_proxy_error_fields(error, translated)
     translated.__cause__ = error
     return translated
+
+
+def _raise_translated(
+    error: BaseException, request: CompatRequest | None, *, is_body_access: bool = False
+) -> NoReturn:
+    """Raise the httpx exception for one of the _ENGINE_ERRORS."""
+    translated = _translate(error, request, is_body_access=is_body_access)
+    raise translated from translated.__cause__
 
 
 # ---------------------------------------------------------------------------
@@ -238,8 +311,8 @@ class Response(RequestsResponse):
     content_decoding_error = DecodingError
 
     def _translating_errors(self) -> AbstractContextManager[None]:
-        """Raise the errors of a body access as they are; only the errors of
-        Client.request are translated into the httpx hierarchy."""
+        """Raise the errors of a body access as they are: read() and
+        readline(), which every body access goes through, translate them."""
         return nullcontext()
 
     @property
@@ -283,17 +356,23 @@ class Response(RequestsResponse):
     def num_bytes_downloaded(self) -> int:
         return self._num_bytes_downloaded
 
-    # every body access goes through read() or readline(), so counting there
-    # covers .content and all iterators, in received (still encoded) bytes
-    # like httpx
+    # every body access goes through read() or readline(), so counting and
+    # translating the errors there covers .content and all iterators; the
+    # count is in received (still encoded) bytes like httpx
 
     def read(self, n: int | None = None) -> bytes:
-        data = super().read(n)
+        try:
+            data = super().read(n)
+        except _ENGINE_ERRORS as error:
+            _raise_translated(error, self.request, is_body_access=True)
         self._num_bytes_downloaded += len(data)
         return data
 
     def readline(self) -> bytes:
-        data = super().readline()
+        try:
+            data = super().readline()
+        except _ENGINE_ERRORS as error:
+            _raise_translated(error, self.request, is_body_access=True)
         self._num_bytes_downloaded += len(data)
         return data
 
@@ -469,10 +548,7 @@ class Client(Session):
         try:
             yield
         except _ENGINE_ERRORS as error:
-            translated = _translate(error, None)
-            if translated._request is None:
-                translated._request = getattr(error, "request", None)
-            raise translated from translated.__cause__
+            _raise_translated(error, None)
 
     @contextmanager
     def stream(self, method: str, url: str, **kw: Any) -> Iterator[Response]:

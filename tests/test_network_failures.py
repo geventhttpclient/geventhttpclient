@@ -5,6 +5,7 @@ import gevent.socket
 import pytest
 
 from geventhttpclient.client import CRLF, HTTPClient
+from geventhttpclient.errors import WriteTimeoutError
 from tests.common import LISTENER, assert_pool_slot_is_free, server
 
 
@@ -59,11 +60,24 @@ def timeout_send(sock, addr):
     gevent.sleep(1)
 
 
-def test_timeout_send():
+@pytest.mark.parametrize(
+    ("method", "body_size", "headers", "expected"),
+    [
+        ("GET", 0, {}, TimeoutError),
+        ("POST", 3, {"Expect": "100-continue"}, TimeoutError),
+        # 64 MiB is more than the socket buffers of both sides take
+        ("POST", 64 * 1024 * 1024, {}, WriteTimeoutError),
+    ],
+    ids=["unanswered", "unanswered-expect-continue", "unread-body"],
+)
+def test_timeout_send(method, body_size, headers, expected):
+    """A request that the server does not read raises a WriteTimeoutError,
+    one that it does not answer a plain TimeoutError."""
     with server(timeout_send):
         connection = HTTPClient(*LISTENER, network_timeout=0.1)
-        with pytest.raises(gevent.socket.timeout):
-            connection.request("GET", "/")
+        with pytest.raises(TimeoutError) as raised:
+            connection.request(method, "/", body=b"x" * body_size, headers=headers)
+    assert type(raised.value) is expected
 
 
 def close_during_content(sock, addr):

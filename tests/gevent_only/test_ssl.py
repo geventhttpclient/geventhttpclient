@@ -4,7 +4,7 @@ from ssl import CertificateError
 import gevent
 import pytest
 
-from geventhttpclient import HTTPClient, requests
+from geventhttpclient import HTTPClient, httpx, requests
 from tests.test_ssl import CERT, check_client_cert_required, simple_ssl_response, sslserver
 
 # Local SSL tests relying on the gevent SSL server. The client-side handshake
@@ -43,21 +43,26 @@ def test_verify_self_signed_fail(capsys):
         assert "ALERT_UNKNOWN_CA" in captured
 
 
-def test_verify_self_signed_fail_raises_ssl_error_of_requests():
+@pytest.mark.parametrize(
+    ("agent_type", "expected", "bases"),
+    [
+        (requests.Session, requests.SSLError, (requests.ConnectionError,)),
+        (httpx.Client, httpx.ConnectError, (httpx.NetworkError,)),
+    ],
+    ids=["requests", "httpx"],
+)
+def test_verify_self_signed_fail_raises_the_error_of_the_surface(agent_type, expected, bases):
     """The requests-compatible Session raises the SSLError of requests, a
-    ConnectionError, with the error of the handshake as its cause; a row of
-    test_requests.py::test_engine_errors_are_translated that needs a TLS
-    server."""
-    with sslserver(simple_ssl_response) as listener, requests.Session(max_retries=0) as session:
+    ConnectionError, and the httpx surface a ConnectError, like httpx; the
+    error of the handshake is the cause. A row of the
+    test_engine_errors_are_translated tests that needs a TLS server."""
+    with sslserver(simple_ssl_response) as listener, agent_type(max_retries=0) as agent:
         url = f"https://{listener[0]}:{listener[1]}/"
-        with pytest.raises(requests.SSLError) as raised:
-            session.get(url)
+        with pytest.raises(expected) as raised:
+            agent.get(url)
     error = raised.value
-    assert type(error) is requests.SSLError
-    assert isinstance(error, requests.ConnectionError)
+    assert type(error) is expected
+    assert all(isinstance(error, base) for base in bases)
     assert type(error.__cause__) is CertificateError
     assert error.request.url == url
-    assert error.response is None
-    # let the server print its side of the broken handshake now, not into
-    # the output of the next test
-    gevent.sleep(0.01)
+    assert getattr(error, "response", None) is None

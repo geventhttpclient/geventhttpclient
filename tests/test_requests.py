@@ -709,14 +709,16 @@ def test_authorization_header_wins_over_auth_in_any_case(client_class):
 import zlib as _zlib
 from contextlib import contextmanager as _contextmanager
 from contextlib import nullcontext as _nullcontext
+from unittest import mock as _mock
 
 import gevent as _gevent
 import gevent.event as _gevent_event
 import requests.exceptions as _requests_exceptions
 
 from geventhttpclient import errors as _errors
+from geventhttpclient.connectionpool import ConnectionPool as _ConnectionPool
+from tests.common import answering_handler as _answering_handler
 from tests.common import dead_port_url as _dead_port_url
-from tests.common import read_headers as _read_headers
 from tests.common import server as _server
 
 _MIRRORED_EXCEPTIONS = [
@@ -762,6 +764,12 @@ def _silent_server():
     with _server(lambda sock, addr: release.wait(5)):
         yield
         release.set()
+
+
+def _host_without_addresses():
+    """getaddrinfo answers without an address, which a real resolver cannot
+    be made to do."""
+    return _mock.patch.object(_ConnectionPool, "_resolve", return_value=[])
 
 
 def _redirect_loop_app(environ, start_response):
@@ -875,6 +883,16 @@ _ConnectionError = _requests.ConnectionError
             (),
             (_errors.UnrewoundBodyError,),
         ),
+        (
+            _host_without_addresses,
+            {},
+            "GET",
+            lambda: _BASE,
+            {},
+            _ConnectionError,
+            (),
+            (_errors.HostResolutionError,),
+        ),
     ],
     ids=[
         "refused",
@@ -886,6 +904,7 @@ _ConnectionError = _requests.ConnectionError
         "invalid-schema",
         "invalid-url",
         "unrewindable-body",
+        "host-without-addresses",
     ],
 )
 def test_engine_errors_are_translated(
@@ -924,31 +943,17 @@ _GARBLED_GZIP_BODY = (
 _TRUNCATED_BODY = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"
 
 
-def _answer(raw, stall=False):
-    """A server handler that answers every request with the raw response and
-    then closes the connection, or keeps it open without sending more."""
-    release = _gevent_event.Event()
-
-    def handler(sock, addr):
-        _read_headers(sock)
-        sock.sendall(raw)
-        if stall:
-            release.wait(5)
-
-    return handler, release
-
-
 def _content_after_iteration(response):
     list(response.iter_content(3))
     return response.content
 
 
 @pytest.mark.parametrize(
-    ("raw", "stall", "access", "expected", "bases", "cause"),
+    ("raw", "after", "access", "expected", "bases", "cause"),
     [
         (
             _JSON_BODY,
-            False,
+            "close",
             lambda r: r.json(),
             _requests.JSONDecodeError,
             (_requests.InvalidJSONError, json.JSONDecodeError, ValueError),
@@ -956,7 +961,7 @@ def _content_after_iteration(response):
         ),
         (
             _JSON_BODY,
-            False,
+            "close",
             _content_after_iteration,
             _requests.StreamConsumedError,
             (TypeError, RuntimeError, _errors.StreamConsumedError),
@@ -964,7 +969,7 @@ def _content_after_iteration(response):
         ),
         (
             _GARBLED_GZIP_BODY,
-            False,
+            "close",
             lambda r: r.text,
             _requests.ContentDecodingError,
             (ValueError, _errors.ContentDecodingError),
@@ -972,7 +977,7 @@ def _content_after_iteration(response):
         ),
         (
             _TRUNCATED_BODY,
-            False,
+            "close",
             lambda r: list(r.iter_lines()),
             _requests.ChunkedEncodingError,
             (),
@@ -980,7 +985,7 @@ def _content_after_iteration(response):
         ),
         (
             _TRUNCATED_BODY,
-            True,
+            "stall",
             lambda r: r.content,
             _requests.ReadTimeout,
             (_requests.Timeout,),
@@ -989,10 +994,10 @@ def _content_after_iteration(response):
     ],
     ids=["json-decode", "stream-consumed", "content-decoding", "broken-body", "read-timeout"],
 )
-def test_body_errors_are_translated(raw, stall, access, expected, bases, cause):
+def test_body_errors_are_translated(raw, after, access, expected, bases, cause):
     """The errors of the body accesses carry the response, and the request
     from it."""
-    handler, release = _answer(raw, stall)
+    handler, release = _answering_handler(raw, after)
     with _server(handler), _Session(network_timeout=0.1) as session, _gevent.Timeout(5):
         response = session.get(_BASE)
         with pytest.raises(expected) as raised:
