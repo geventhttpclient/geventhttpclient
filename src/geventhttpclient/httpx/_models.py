@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import codecs
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, nullcontext
 from datetime import timedelta
 from typing import Any
@@ -235,8 +235,8 @@ class Response(RequestsResponse):
 
     def iter_lines(self) -> Iterator[str]:  # type: ignore[override]  # httpx yields str lines
         """Iterate over the lines of the body decoded with :attr:`encoding`,
-        without their line breaks."""
-        return self._iter_lines_decoded(self._get_chunk_size(None), None)
+        without their line breaks, split like ``str.splitlines``, like httpx."""
+        return _iter_split_lines(self.iter_text())
 
     def raise_for_status(self) -> Response:  # type: ignore[override]  # httpx returns the response
         """Raise :class:`HTTPStatusError` for every status but 2xx, like
@@ -265,6 +265,42 @@ _STATUS_ERROR_TYPES = {
     4: "Client error",
     5: "Server error",
 }
+
+
+# the line breaks of str.splitlines
+_LINE_BREAKS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
+
+def _iter_split_lines(texts: Iterable[str]) -> Iterator[str]:
+    r"""Iterate over the lines of the joined texts without their line breaks,
+    like str.splitlines, as the LineDecoder of httpx does.
+
+    A line may continue in the next text, and a \r at the end of a text
+    waits for it, as it may be the first half of a \r\n.
+    """
+    pending: list[str] = []  # the parts of a line that is not complete yet
+    has_trailing_cr = False
+    for text in texts:
+        if has_trailing_cr:
+            text = "\r" + text
+        has_trailing_cr = text.endswith("\r")
+        if has_trailing_cr:
+            text = text[:-1]
+        if not text:
+            continue
+        has_trailing_line_break = text[-1] in _LINE_BREAKS
+        lines = text.splitlines()
+        if len(lines) == 1 and not has_trailing_line_break:
+            pending.append(lines[0])
+            continue
+        if pending:
+            lines[0] = "".join(pending) + lines[0]
+            pending = []
+        if not has_trailing_line_break:
+            pending = [lines.pop()]
+        yield from lines
+    if pending or has_trailing_cr:
+        yield "".join(pending)
 
 
 def _is_known_encoding(encoding: str) -> bool:

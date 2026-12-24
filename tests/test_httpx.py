@@ -399,6 +399,12 @@ def test_num_bytes_downloaded_counts_the_received_body(consume):
 # each answer, as status line, header fields and body
 _ANSWERS = {
     "text": ("200 OK", [("Content-Type", "text/plain; charset=utf-8")], "a\nü\r\nb".encode()),
+    # every line break of str.splitlines
+    "line-breaks": (
+        "200 OK",
+        [("Content-Type", "text/plain; charset=utf-8")],
+        "a\x0bb\x0cc\x1cd\x1de\x1ef\x85g\u2028h\u2029i\r\nj\rk\nl\r".encode(),
+    ),
     "json-without-charset": ("200 OK", [("Content-Type", "application/json")], b'{"a": 1}'),
     "latin-1": ("200 OK", [("Content-Type", "text/html; charset=latin-1")], "ü".encode("latin-1")),
     "unknown-charset": ("200 OK", [("Content-Type", "text/plain; charset=x-unknown")], b"a"),
