@@ -255,7 +255,7 @@ class Client(Session):
         """Send a request and return its response with the body unread.
 
         Like in httpx, ``auth=None`` sends no Authorization header, also
-        when the client has auth.
+        when the client has auth, and auth replaces an Authorization header.
         """
         if cookies is not None:
             raise NotImplementedError(
@@ -277,10 +277,6 @@ class Client(Session):
             headers = copy_headers(headers)
             headers["Content-Type"] = "application/json"
 
-        if auth_header:
-            headers = copy_headers(headers)
-            headers.setdefault("Authorization", auth_header)
-
         return cast(
             Response,
             super().request(
@@ -289,6 +285,7 @@ class Client(Session):
                 params=self._merge_params(params),
                 headers=headers,
                 files=files,
+                auth=auth_header,
                 json=None,
                 data=payload,
                 allow_redirects=follow_redirects,

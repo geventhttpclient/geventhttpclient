@@ -695,11 +695,67 @@ def test_headers_instance_together_with_json_and_auth(client_class):
     assert tenant_fields == [("X-Tenant", "a")]
 
 
-@pytest.mark.parametrize("client_class", [_Session, _httpx.Client])
-def test_authorization_header_wins_over_auth_in_any_case(client_class):
-    with _header_echo_server() as received, client_class(auth=("user", "pass")) as client:
-        client.get(f"{_BASE}/", headers={"authorization": "Bearer token"})
-    assert received[0].headers["authorization"] == "Bearer token"
+def _get_authorization_of_requests(session_headers, request_headers, session_auth, request_auth):
+    """Return the Authorization header that requests sends."""
+    session = _real_requests.Session()
+    session.headers.update(session_headers or {})
+    session.auth = session_auth
+    request = _real_requests.Request("GET", _BASE, headers=request_headers, **request_auth)
+    return session.prepare_request(request).headers.get("Authorization")
+
+
+def _get_authorization_of_httpx(session_headers, request_headers, session_auth, request_auth):
+    """Return the Authorization header that httpx sends."""
+    sent = []
+
+    def handler(request):
+        sent.append(request.headers.get("Authorization"))
+        return _real_httpx.Response(200)
+
+    transport = _real_httpx.MockTransport(handler)
+    with _real_httpx.Client(
+        transport=transport, headers=session_headers, auth=session_auth
+    ) as client:
+        client.get(_BASE, headers=request_headers, **request_auth)
+    return sent[0]
+
+
+@pytest.mark.parametrize(
+    "request_auth",
+    [{}, {"auth": None}, {"auth": ("request", "pass")}],
+    ids=["no-request-auth", "request-auth-none", "request-auth"],
+)
+@pytest.mark.parametrize(
+    "session_auth", [None, ("session", "pass")], ids=["no-session-auth", "session-auth"]
+)
+@pytest.mark.parametrize(
+    "request_headers",
+    [None, {"Authorization": "Bearer request"}],
+    ids=["no-request-header", "request-header"],
+)
+@pytest.mark.parametrize(
+    "session_headers",
+    [None, {"Authorization": "Bearer session"}],
+    ids=["no-session-header", "session-header"],
+)
+@pytest.mark.parametrize(
+    ("client_class", "get_expected"),
+    [(_Session, _get_authorization_of_requests), (_httpx.Client, _get_authorization_of_httpx)],
+    ids=["requests", "httpx"],
+)
+def test_authorization_matches_the_library(
+    client_class, get_expected, session_headers, request_headers, session_auth, request_auth
+):
+    """auth, of the request or else of the session, replaces an Authorization
+    header of the session and of the request, like in requests and httpx;
+    auth=None is the session auth in requests and no auth in httpx."""
+    with (
+        _header_echo_server() as received,
+        client_class(headers=session_headers, auth=session_auth) as client,
+    ):
+        client.get(f"{_BASE}/", headers=request_headers, **request_auth)
+    expected = get_expected(session_headers, request_headers, session_auth, request_auth)
+    assert received[0].headers.get("authorization") == expected
 
 
 # ---------------------------------------------------------------------------
@@ -715,6 +771,7 @@ from unittest import mock as _mock
 
 import gevent as _gevent
 import gevent.event as _gevent_event
+import httpx as _real_httpx
 import requests as _real_requests
 import requests.exceptions as _requests_exceptions
 import requests.status_codes as _requests_status_codes
