@@ -799,8 +799,7 @@ def test_elapsed_and_cookies_of_a_read_response():
 # the parameters of httpx that geventhttpclient.httpx does not take, with the reason
 _MISSING_PARAMETERS = {
     "cert": "deprecated in httpx; a client certificate goes into the ssl_options of the engine",
-    "http1": "the engine speaks HTTP/1.1 only",
-    "http2": "the engine speaks HTTP/1.1 only",
+    "http1": "the engine always speaks HTTP/1.1",
     "mounts": "the engine is the only transport",
     "transport": "the engine is the only transport",
     "limits": "the engine limits the connections per host, with its concurrency option",
@@ -922,12 +921,13 @@ def _get_imported_modules(source, package):
 
 def _get_imports_of_module(name):
     """Return the geventhttpclient modules that the module name imports; a
-    compiled extension imports none."""
-    module = sys.modules[name]
-    path = Path(module.__file__)
+    compiled extension imports none. The module is found, not imported, so
+    that a module that needs an optional dependency is followed too."""
+    spec = importlib.util.find_spec(name)
+    path = Path(spec.origin)
     if path.suffix != ".py":
         return set()
-    return _get_imported_modules(path.read_text(encoding="utf-8"), module.__package__)
+    return _get_imported_modules(path.read_text(encoding="utf-8"), spec.parent)
 
 
 @pytest.mark.parametrize(

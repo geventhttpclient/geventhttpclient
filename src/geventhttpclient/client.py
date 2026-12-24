@@ -4,9 +4,11 @@ import io
 import os
 import re
 import stat
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any, Union, cast
 
+import gevent
 import gevent.socket
 
 from geventhttpclient import __version__
@@ -26,8 +28,22 @@ from geventhttpclient.header import (
     filter_invalid_fields,
     format_header_value,
 )
+from geventhttpclient.http2.errors import (
+    REFUSED_STREAM,
+    HTTP2ConnectionPoolError,
+    HTTP2Error,
+    HTTP2NotNegotiatedError,
+    HTTP2SessionClosingError,
+    HTTP2TimeoutError,
+    HTTP2WireError,
+)
 from geventhttpclient.response import HTTPResponse, HTTPSocketPoolResponse
 from geventhttpclient.url import DEFAULT_PORTS, URL
+
+if TYPE_CHECKING:
+    # Typing only: these modules need the optional ngh2 backend.
+    from geventhttpclient.http2.pool import HTTP2ConnectionPool
+    from geventhttpclient.http2.session import HTTP2ResponseHandle
 
 # RFC 9110 section 9.1 and section 5.1: a method and a header field name
 # are tokens. Section 3: a request target carries no whitespace and no
@@ -52,6 +68,23 @@ def is_idempotent(method: str) -> bool:
     with a non-idempotent method once it may have been processed.
     """
     return method.upper() in IDEMPOTENT_METHODS
+
+
+# How often a request that the peer provably did not process is sent
+# again on a fresh connection, on top of ``max_retries``.
+_MAX_UNPROCESSED_RETRIES = 2
+
+
+def load_http2_pool_class() -> type["HTTP2ConnectionPool"]:
+    """Import the HTTP/2 transport on demand.
+
+    Its ngh2 backend is an optional dependency, so the import must not
+    happen at module level: HTTP/1.1 has to work without it. Raises
+    :class:`ImportError` with an installation hint if ngh2 is missing.
+    """
+    from geventhttpclient.http2.pool import HTTP2ConnectionPool
+
+    return HTTP2ConnectionPool
 
 
 CRLF = "\r\n"
@@ -220,18 +253,40 @@ def _requests_100_continue(header_fields: HeadersDataType) -> bool:
     return False
 
 
-def _iter_chunked(body: Any, block_size: int) -> Iterator[bytes]:
-    """Encode the given body with chunked transfer coding (RFC 9112, section 7.1).
+def _normalize_body(
+    body: str | bytes | bytearray | memoryview | IO[bytes] | Iterable[bytes] | None,
+) -> bytes | IO[bytes] | Iterable[bytes]:
+    """Return the body in the form it is sent: None as no body, a str as
+    UTF-8 and bytes-like data as bytes; a file or an iterable as it is.
+
+    A mapping raises a TypeError: iterating it would send the keys only.
+    """
+    if body is None:
+        # None means "no body", not a body of unknown length.
+        return b""
+    if isinstance(body, str):
+        return body.encode("utf-8")
+    if isinstance(body, (bytearray, memoryview)):
+        # sending takes bytes or a file
+        return bytes(body)
+    if isinstance(body, Mapping):
+        raise TypeError(
+            "request body must be bytes, str, a file or an iterable of bytes, not "
+            + type(body).__name__
+        )
+    return body
+
+
+def _iter_body_blocks(body: Any, block_size: int) -> Iterator[bytes]:
+    """Yield the non-empty blocks of the given body.
 
     Accepts bytes-like data, a file-like object with `read` or any iterable
-    of bytes/str blocks and yields ready-to-send encoded blocks, terminated
-    by the final zero-size chunk.
+    of bytes/str blocks; a str block is encoded as UTF-8.
     """
     if isinstance(body, (bytes, bytearray, memoryview)):
         data = memoryview(body)
         for offset in range(0, len(data), block_size):
-            chunk = data[offset : offset + block_size]
-            yield b"%x\r\n" % len(chunk) + bytes(chunk) + b"\r\n"
+            yield bytes(data[offset : offset + block_size])
     elif hasattr(body, "read"):
         while True:
             block = body.read(block_size)
@@ -239,7 +294,7 @@ def _iter_chunked(body: Any, block_size: int) -> Iterator[bytes]:
                 break
             if isinstance(block, str):
                 block = block.encode("utf-8")
-            yield b"%x\r\n" % len(block) + block + b"\r\n"
+            yield block
     else:
         for block in body:
             if isinstance(block, str):
@@ -249,8 +304,38 @@ def _iter_chunked(body: Any, block_size: int) -> Iterator[bytes]:
                     "chunked body items must be bytes or str, not " + type(block).__name__
                 )
             if block:
-                yield b"%x\r\n" % len(block) + bytes(block) + b"\r\n"
+                yield bytes(block)
+
+
+def _iter_chunked(body: Any, block_size: int) -> Iterator[bytes]:
+    """Encode the given body with chunked transfer coding (RFC 9112, section 7.1).
+
+    Yields ready-to-send encoded blocks of the body, see `_iter_body_blocks`,
+    terminated by the final zero-size chunk.
+    """
+    for block in _iter_body_blocks(body, block_size):
+        yield b"%x\r\n" % len(block) + block + b"\r\n"
     yield b"0\r\n\r\n"
+
+
+def _read_whole_body(
+    body: str | bytes | bytearray | memoryview | IO[bytes] | Iterable[bytes] | None,
+    block_size: int,
+) -> bytes:
+    """Return the whole body in memory, the bytes `HTTPClient.request` would
+    send for it: a regular file from its position up to its length, any other
+    file or iterable until its end.
+
+    The HTTP/2 path buffers request bodies with it.
+    """
+    body = _normalize_body(body)
+    if isinstance(body, bytes):
+        return body
+    body_length = _get_body_length(body)
+    if body_length is not None:
+        # only a regular file has a length
+        return cast(IO[bytes], body).read(body_length)
+    return b"".join(_iter_body_blocks(body, block_size))
 
 
 class _ExpectContinueProbe(HTTPResponse):
@@ -326,6 +411,7 @@ class HTTPClient:
         proxy_password: str | None = None,
         version: str = HTTP_11,
         headers_type: type[Headers] = Headers,
+        http2: bool = False,
     ) -> None:
         if headers is None:
             headers = headers_type()
@@ -423,7 +509,45 @@ class HTTPClient:
             self._base_url_string = f"{origin}:{self.port}/"
             self._accepted_base_urls = (self._base_url_string,)
 
+        # httpx-style opt-in switch (``http2=True``); the default
+        # ``False`` keeps the HTTP/1.1 path untouched and does not need
+        # the optional ngh2 backend. A missing backend is reported here
+        # rather than on the first request, also for plaintext targets.
+        # The pool itself is only created for TLS: h2 over plaintext
+        # (h2c) is not supported. Neither is h2 through a proxy; such a
+        # client stays on HTTP/1.1 rather than bypassing the proxy.
+        self.http2 = http2
+        self._h2_pool: HTTP2ConnectionPool | None = None
+        if http2:
+            pool_class = load_http2_pool_class()
+            if self.ssl and not self.use_proxy:
+                self._h2_pool = pool_class(
+                    connection_timeout=connection_timeout,
+                    network_timeout=network_timeout,
+                    insecure=insecure,
+                    ssl_options=ssl_options,
+                    ssl_context_factory=ssl_context_factory,
+                    disable_ipv6=disable_ipv6,
+                )
+                h1_context = getattr(self._connection_pool, "ssl_context", None)
+                if self._h2_pool.ssl_context is h1_context:
+                    # The two pools offer different protocols via ALPN,
+                    # which is a property of the context. Sharing one
+                    # would make HTTP/1.1 connections negotiate ``h2``.
+                    raise ValueError(
+                        "ssl_context_factory must return a new SSLContext on every call "
+                        "when http2=True"
+                    )
+
+    @property
+    def has_http2_transport(self) -> bool:
+        """Whether requests can go over HTTP/2: ``http2=True`` was set,
+        the target uses TLS and no proxy is involved."""
+        return self._h2_pool is not None
+
     def close(self) -> None:
+        if self._h2_pool is not None:
+            self._h2_pool.close()
         self._connection_pool.close()
 
     # a body without a usable len() falls back to the size of its file in
@@ -560,20 +684,7 @@ class HTTPClient:
         :return:
         """
 
-        if body is None:
-            # None means "no body", not a body of unknown length.
-            body = b""
-        elif isinstance(body, str):
-            body = body.encode("utf-8")
-        elif isinstance(body, (bytearray, memoryview)):
-            # sending takes bytes or a file
-            body = bytes(body)
-        elif isinstance(body, Mapping):
-            # iterating would send the keys only
-            raise TypeError(
-                "request body must be bytes, str, a file or an iterable of bytes, not "
-                + type(body).__name__
-            )
+        body = _normalize_body(body)
 
         # the same case-insensitive merge `_build_request` performs before
         # deciding on the Content-Length header
@@ -837,6 +948,195 @@ class HTTPClient:
     ) -> HTTPSocketPoolResponse:
         return self.request(METHOD_OPTIONS, request_uri, headers=headers)
 
+    # -- HTTP/2 dispatch ---------------------------------------------------
+
+    def request_h2(
+        self,
+        method: str,
+        request_uri: str,
+        body: bytes | None = None,
+        headers: HeadersDataType | None = None,
+        *,
+        timeout: float | None = None,
+        idle_timeout: float | None = None,
+        max_retries: int = 0,
+    ) -> Union["HTTP2ResponseHandle", "HTTPSocketPoolResponse"]:
+        """Submit a request over HTTP/2 and block until the response is
+        complete.
+
+        Returns the :class:`HTTP2ResponseHandle` holding the response.
+        If the peer did not negotiate ``h2`` via ALPN, the request goes
+        out over the HTTP/1.1 pool instead and the result is an
+        ``HTTPSocketPoolResponse``, so callers need no ``version``
+        switch: opt into HTTP/2 with ``http2=True`` on the client and
+        let the transport pick the protocol that works.
+
+        ``timeout`` limits the whole exchange, ``idle_timeout`` the time
+        without progress on the stream (what the socket timeout is for
+        HTTP/1.1); both in seconds, both optional. A timeout raises
+        :class:`HTTP2TimeoutError` and is never retried: the peer may
+        have processed the request.
+
+        ``max_retries`` limits automatic retries after connection
+        errors, for idempotent methods only (RFC 9110 §9.2.2). A request
+        the peer provably did not process (refused stream, connection
+        already shutting down) is sent again on a fresh connection
+        whatever the method (RFC 9113 §8.7).
+
+        Raises :class:`HTTP2Error`, a builtin :class:`ConnectionError`, on
+        HTTP/2 transport failures. Failures to connect or to complete
+        the TLS handshake surface as on the HTTP/1.1 path.
+        """
+        if self._h2_pool is None:
+            raise HTTP2Error(
+                "HTTP/2 needs http2=True on the HTTPClient, an https:// URL and no proxy",
+            )
+        path = self._compose_h2_path(method, request_uri)
+        merged = self._merge_headers(headers)
+        authority = self._compose_h2_authority(merged)
+        h2_headers = self._compose_h2_headers(merged)
+        scheme = PROTO_HTTPS if self.ssl else PROTO_HTTP
+        port = self.port or (443 if self.ssl else 80)
+        # Buffer the body once, in memory. The buffer is replayed on
+        # every retry.
+        body_bytes = bytes(body) if body is not None else None
+        deadline = (time.monotonic() + timeout) if timeout is not None else None
+
+        def get_remaining_time() -> float | None:
+            # Zero rather than negative: an expired deadline must still
+            # read as "do not wait", not as "no timeout".
+            return None if deadline is None else max(deadline - time.monotonic(), 0.0)
+
+        retries_left = max_retries if is_idempotent(method) else 0
+        unprocessed_retries_left = _MAX_UNPROCESSED_RETRIES
+        while True:
+            is_unprocessed = False
+            try:
+                session = self._h2_pool.get_session(self.host, port, scheme=scheme)
+                handle = session.submit_request(
+                    method, path, authority, h2_headers, scheme=scheme, body=body_bytes
+                )
+            except HTTP2NotNegotiatedError:
+                # httpx-style auto-fallback: the peer's ALPN chose
+                # HTTP/1.1.
+                return self._http1_fallback(method, request_uri, body_bytes, headers)
+            except HTTP2SessionClosingError as e:
+                # The session went away between the pool's check and
+                # the submission; nothing was sent.
+                error: Exception = e
+                is_unprocessed = True
+            except (HTTP2ConnectionPoolError, HTTP2WireError) as e:
+                error = e
+            else:
+                try:
+                    is_done = session.wait_for_response(
+                        handle, timeout=get_remaining_time(), idle_timeout=idle_timeout
+                    )
+                except HTTP2WireError as e:
+                    error = e
+                except BaseException:
+                    # ``gevent.Timeout`` or a kill: the caller is gone,
+                    # the stream must not linger and count against the
+                    # peer's concurrency limit.
+                    session.cancel(handle)
+                    raise
+                else:
+                    if not is_done:
+                        session.cancel(handle)
+                        waited = timeout if idle_timeout is None else idle_timeout
+                        raise HTTP2TimeoutError(f"HTTP/2 response did not arrive in {waited}s")
+                    if handle.failure is None:
+                        return handle
+                    error = HTTP2Error(handle.failure)
+                    is_unprocessed = handle.error_code == REFUSED_STREAM
+
+            if is_unprocessed and unprocessed_retries_left > 0:
+                unprocessed_retries_left -= 1
+                continue
+            if retries_left > 0:
+                retries_left -= 1
+                continue
+            raise HTTP2Error(f"HTTP/2 request failed: {error}") from error
+
+    def _compose_h2_path(self, method: str, request_uri: str) -> str:
+        """Validate method and target like the HTTP/1.1 path does and
+        return the value for ``:path``."""
+        if not isinstance(method, str) or not _TOKEN_RE.fullmatch(method):
+            raise ValueError(f"invalid HTTP method {method!r}")
+        if not isinstance(request_uri, str) or not _REQUEST_TARGET_RE.fullmatch(request_uri):
+            raise ValueError(f"invalid request URI {request_uri!r}")
+        if request_uri.startswith(("http://", "https://")):
+            # ``:path`` is origin-form; scheme and authority have their
+            # own pseudo-headers.
+            request_uri = URL(request_uri).request_uri
+        if request_uri.startswith("//"):
+            raise ValueError(
+                f"invalid request URI {request_uri!r}: protocol-relative targets are not origin-form"
+            )
+        if not request_uri.startswith("/"):
+            request_uri = "/" + request_uri
+        return request_uri
+
+    def _compose_h2_authority(self, merged: Headers) -> str:
+        """Return ``:authority``: the Host header if there is one, else
+        host and port of the client."""
+        host_values = merged.getlist(HEADER_HOST)
+        if host_values:
+            return format_header_value(HEADER_HOST, host_values[0])
+        authority = self.host
+        # IPv6 addresses require square brackets.
+        if ":" in authority and not authority.startswith("["):
+            authority = "[" + authority + "]"
+        if self.port not in (80, 443):
+            authority += HOST_PORT_SEP + str(self.port)
+        return authority
+
+    def _compose_h2_headers(self, merged: Headers) -> list[tuple[str, str]]:
+        """Validate the header fields like the HTTP/1.1 path does.
+
+        The protocol engine sends what it is given. A CR, LF or NUL in a
+        field would be harmless on an HTTP/2 connection itself, but turn
+        into header injection or request smuggling behind a front end
+        that forwards the request as HTTP/1.1.
+        """
+        fields: list[tuple[str, str]] = []
+        for field, value in merged.items():
+            if not isinstance(field, str) or not _TOKEN_RE.fullmatch(field):
+                raise ValueError(f"invalid header field name {field!r}")
+            text = format_header_value(field, value)
+            if field.lower() == "host":
+                continue  # carried by :authority
+            # RFC 9113 §8.2.1: no leading or trailing whitespace.
+            fields.append((field, text.strip(" \t")))
+        return fields
+
+    def _http1_fallback(
+        self, method: str, request_uri: str, body: bytes | None, headers: HeadersDataType | None
+    ) -> "HTTPSocketPoolResponse":
+        """Route an HTTP/2 attempt over the HTTP/1.1 pool instead.
+
+        Used by :meth:`request_h2` when the peer chose ``http/1.1``
+        in the ALPN handshake. The HTTP/1.1 path returns
+        a synchronous ``HTTPSocketPoolResponse``; the caller is
+        expected to handle either return type via duck-typing.
+        """
+        # Convert a request_uri-with-leading-slash into the form
+        # ``request()`` expects (origin form, no scheme).
+        path = request_uri
+        if path.startswith(("http://", "https://")):
+            # ``request()`` accepts absolute URLs; pass through.
+            pass
+        elif not path.startswith("/"):
+            path = "/" + path
+        return self.request(method, path, body=body, headers=headers)
+
+    def _merge_headers(self, headers: HeadersDataType | None) -> Headers:
+        merged = self.headers_type()
+        merged.update(self.default_headers)
+        if headers:
+            merged.update(headers)
+        return merged
+
 
 class HTTPClientPool:
     """Factory for maintaining a bunch of clients, one per scheme, host and port.
@@ -844,11 +1144,20 @@ class HTTPClientPool:
     A client is created on first use and stays until :meth:`close`, which is the
     only way to hand clients back; nothing expires on its own, so the pool grows
     with the number of hosts it has talked to.
+
+    ``http2`` is forwarded to every HTTPClient the pool creates. The
+    pool itself stays HTTP/1.1-shaped: each HTTPClient owns its own
+    HTTP2ConnectionPool when ``http2=True``, so multiplexed h2 sessions
+    are per-host exactly like h1 sockets.
     """
 
-    def __init__(self, **kw: Any) -> None:
+    def __init__(self, *, http2: bool = False, **kw: Any) -> None:
+        if http2:
+            # Clients are created on first use; report a missing ngh2
+            # backend now instead of on the first request.
+            load_http2_pool_class()
         self.clients: dict[tuple[str, str, int | None], HTTPClient] = {}
-        self.client_args = kw
+        self.client_args = {**kw, "http2": http2}
 
     def get_client(self, url: str | URL) -> HTTPClient:
         if not isinstance(url, URL):

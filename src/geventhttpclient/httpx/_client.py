@@ -107,6 +107,7 @@ class Client(UserAgent):
         cookies: CookieTypes | None = None,
         verify: bool | str | ssl.SSLContext = True,
         trust_env: bool = True,
+        http2: bool = False,
         proxy: str | None = None,
         timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
         follow_redirects: bool = False,
@@ -131,7 +132,9 @@ class Client(UserAgent):
             **_get_proxy_options(proxy),
             **kw,
         }
-        super().__init__(headers=headers, max_redirects=max_redirects, **kw)
+        # like httpx, ``http2=True`` opts into HTTP/2, which falls back to
+        # HTTP/1.1 when the server does not negotiate it
+        super().__init__(headers=headers, max_redirects=max_redirects, http2=http2, **kw)
 
     @property
     def headers(self) -> Headers:

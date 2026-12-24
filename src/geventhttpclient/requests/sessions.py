@@ -243,6 +243,10 @@ class Session(useragent.UserAgent):
         kw.setdefault("max_redirects", 30)
         # like requests, whose HTTPAdapter does not retry by default
         kw.setdefault("max_retries", 0)
+        # ``http2`` is accepted like on the other client surfaces
+        # (httpx-style opt-in); requests itself has no such kwarg, so
+        # it is documented here rather than for API parity.
+        kw.setdefault("http2", False)
         super().__init__(*args, **kw)
 
 

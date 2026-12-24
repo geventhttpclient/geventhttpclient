@@ -19,14 +19,14 @@ from geventhttpclient import HTTPClient, httplib
 from geventhttpclient.connectionpool import SSLConnectionPool
 from tests.common import LISTENER, stop_server
 
-BASEDIR = os.path.dirname(__file__)
-KEY = os.path.join(BASEDIR, "server.key")
-CERT = os.path.join(BASEDIR, "server.crt")
+CERTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "certs")
+KEY = os.path.join(CERTS_DIR, "server.key")
+CERT = os.path.join(CERTS_DIR, "server.crt")
 # made with: cat server.key server.crt > server.pem
-KEY_AND_CERT = os.path.join(BASEDIR, "server.pem")
+KEY_AND_CERT = os.path.join(CERTS_DIR, "server.pem")
 # made with: openssl pkey -in server.key -aes256 -passout pass:geventhttpclient \
 #     -out server-encrypted.key
-ENCRYPTED_KEY = os.path.join(BASEDIR, "server-encrypted.key")
+ENCRYPTED_KEY = os.path.join(CERTS_DIR, "server-encrypted.key")
 ENCRYPTED_KEY_PASSWORD = "geventhttpclient"
 
 
@@ -303,7 +303,7 @@ def test_client_ssl():
 
 @pytest.mark.network
 def test_fail_invalid_ca_certificate():
-    certs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "oncert.pem")
+    certs = os.path.join(CERTS_DIR, "oncert.pem")
     client = HTTPClient("github.com", ssl_options={"ca_certs": certs})
     assert client.port == 443
     with pytest.raises(gevent.ssl.SSLError) as e_info:
@@ -361,7 +361,7 @@ def test_cert_file_and_key_file_hand_a_client_certificate_to_the_context():
         httplib.HTTPSConnection("example.com", cert_file=CERT, key_file=CERT)
     with pytest.raises(FileNotFoundError):
         httplib.HTTPSConnection(
-            "example.com", cert_file=CERT, key_file=os.path.join(BASEDIR, "missing.key")
+            "example.com", cert_file=CERT, key_file=os.path.join(CERTS_DIR, "missing.key")
         )
     # a key without a certificate: the same TypeError from the same OpenSSL call
     with pytest.raises(TypeError, match="certfile should be a valid filesystem path"):
@@ -488,7 +488,7 @@ def test_server_without_client_certificate_is_refused():
         ({"check_hostname": False}, "unknown key 'check_hostname' in ssl_options"),
         # refused before the files are loaded
         (
-            {"certfile": os.path.join(BASEDIR, "missing.pem"), "cert_file": CERT},
+            {"certfile": os.path.join(CERTS_DIR, "missing.pem"), "cert_file": CERT},
             "unknown key 'cert_file' in ssl_options",
         ),
         ({"server_hostname": None}, "ssl_options['server_hostname'] is None, but the host"),
