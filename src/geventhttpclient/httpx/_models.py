@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, nullcontext
 from datetime import timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 from geventhttpclient.httpx._exceptions import (
     _ENGINE_ERRORS,
@@ -217,9 +217,11 @@ class Response(RequestsResponse):
         return self._response.block_size if chunk_size is None else chunk_size
 
     def iter_bytes(self, chunk_size: int | None = None) -> Iterator[bytes]:
-        """Iterate over the body with its Content-Encoding undone, like httpx;
-        :meth:`iter_raw` iterates over the bytes as received."""
-        return self._iter_content_bytes(self._get_chunk_size(chunk_size))
+        """Iterate over the body with its Content-Encoding undone, in chunks
+        of chunk_size bytes but the last, like httpx; :meth:`iter_raw`
+        iterates over the bytes as received."""
+        chunks = self._iter_content_bytes(self._get_chunk_size(chunk_size))
+        return _iter_rechunked(chunks, chunk_size)
 
     def iter_raw(self, chunk_size: int | None = None) -> Iterator[bytes]:
         """Iterate over the raw received bytes, exactly as they arrived.
@@ -230,8 +232,10 @@ class Response(RequestsResponse):
         return self._iter_received(max(self._get_chunk_size(chunk_size), 1))
 
     def iter_text(self, chunk_size: int | None = None) -> Iterator[str]:
-        """Iterate over the body decoded with :attr:`encoding`."""
-        return self._iter_content_decoded(self._get_chunk_size(chunk_size), self.encoding)
+        """Iterate over the body decoded with :attr:`encoding`, in chunks of
+        chunk_size characters but the last, like httpx."""
+        chunks = self._iter_content_decoded(self._get_chunk_size(chunk_size), self.encoding)
+        return _iter_rechunked(chunks, chunk_size)
 
     def iter_lines(self) -> Iterator[str]:  # type: ignore[override]  # httpx yields str lines
         """Iterate over the lines of the body decoded with :attr:`encoding`,
@@ -265,6 +269,33 @@ _STATUS_ERROR_TYPES = {
     4: "Client error",
     5: "Server error",
 }
+
+
+_Chunk = TypeVar("_Chunk", bytes, str)
+
+
+def _iter_rechunked(chunks: Iterable[_Chunk], chunk_size: int | None) -> Iterator[_Chunk]:
+    """Iterate over the joined chunks in chunks of chunk_size, the last one
+    shorter, like the ByteChunker and TextChunker of httpx; for None, over the
+    chunks that are not empty."""
+    if chunk_size is None:
+        yield from filter(None, chunks)
+        return
+    chunk_size = max(chunk_size, 1)
+    pending: list[_Chunk] = []  # the chunks not yielded yet
+    pending_size = 0
+    for chunk in chunks:
+        pending.append(chunk)
+        pending_size += len(chunk)
+        if pending_size >= chunk_size:
+            joined = chunk[:0].join(pending)
+            end = pending_size - pending_size % chunk_size
+            for start in range(0, end, chunk_size):
+                yield joined[start : start + chunk_size]
+            pending = [joined[end:]]
+            pending_size -= end
+    if pending_size:
+        yield pending[0][:0].join(pending)
 
 
 # the line breaks of str.splitlines

@@ -239,6 +239,45 @@ def test_iterators_undo_the_content_encoding(iterate, encoding, content_first):
         assert iterate(response) == _TEXT
 
 
+def _open_httpx_stream(body, headers=()):
+    """Return the context of a streamed httpx response with headers and
+    body, from a transport that keeps the body unread."""
+
+    def handler(request):
+        return httpx_library.Response(200, headers=headers, stream=httpx_library.ByteStream(body))
+
+    client = httpx_library.Client(transport=httpx_library.MockTransport(handler))
+    return client.stream("GET", BASE)
+
+
+# each iterator of httpx that takes a chunk size, with what it yields
+_CHUNKING_ITERATORS = {
+    "iter_bytes": lambda r: list(r.iter_bytes(4)),
+    "iter_text": lambda r: list(r.iter_text(4)),
+    "iter_raw": lambda r: list(r.iter_raw(4)),
+}
+
+
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+@pytest.mark.parametrize(
+    "iterate", list(_CHUNKING_ITERATORS.values()), ids=list(_CHUNKING_ITERATORS)
+)
+def test_streamed_chunks_match_httpx(iterate, encoding):
+    """Every chunk but the last has the chunk size, in bytes or characters,
+    whatever the chunks received and decoded."""
+    with (
+        wsgiserver(_encoded_text_app),
+        Client() as client,
+        client.stream("GET", f"{BASE}/{encoding}") as response,
+    ):
+        ours = iterate(response)
+    header_lines, encode = _CONTENT_ENCODINGS[encoding]
+    headers = [("Content-Type", "text/plain; charset=utf-8")]
+    headers += [("Content-Encoding", line) for line in header_lines]
+    with _open_httpx_stream(encode(_TEXT.encode()), headers) as response:
+        assert ours == iterate(response)
+
+
 # each iterator that reads the body from the stream, per surface, with the
 # error that surface raises when the stream was already consumed
 _STREAMING_ITERATORS = {
@@ -448,6 +487,8 @@ def _describe_response(response, status_error):
             )
         },
         "read": [response.read(), response.read()],
+        "iter_bytes": list(response.iter_bytes(3)),
+        "iter_text": list(response.iter_text(3)),
         "iter_lines": list(response.iter_lines()),
         "raise_for_status": raised,
     }
@@ -496,17 +537,6 @@ def _describe_stream_state(response):
         "is_stream_consumed": response.is_stream_consumed,
         "elapsed": elapsed,
     }
-
-
-def _open_httpx_stream(body):
-    """Return the context of a streamed httpx response with body, from a
-    transport that keeps the body unread."""
-
-    def handler(request):
-        return httpx_library.Response(200, stream=httpx_library.ByteStream(body))
-
-    client = httpx_library.Client(transport=httpx_library.MockTransport(handler))
-    return client.stream("GET", BASE)
 
 
 @pytest.mark.parametrize("access", list(_STREAM_ACCESSES.values()), ids=list(_STREAM_ACCESSES))
