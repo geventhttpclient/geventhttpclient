@@ -5,7 +5,6 @@ from __future__ import annotations
 import codecs
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import AbstractContextManager, nullcontext
 from datetime import timedelta
 from typing import Any, TypeVar
 
@@ -78,11 +77,6 @@ class Response(CompatResponse):
             "http_version": self.http_version.encode("ascii"),
             "reason_phrase": self.reason_phrase.encode("latin-1"),
         }
-
-    def _translating_errors(self) -> AbstractContextManager[None]:
-        """Raise the errors of a body access as they are: _read_body() and
-        readline(), which every body access goes through, translate them."""
-        return nullcontext()
 
     # The names of requests.Response this response had when the httpx surface
     # was built on the requests surface.

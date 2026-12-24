@@ -96,8 +96,6 @@ class Client(UserAgent):
     timeout: Timeout
     trust_env: bool
 
-    #: A header whose value is ``None`` is rejected, like in ``httpx``.
-    drop_none_headers = False
     verify_status_codes = False
     keep_cookies = True
 
