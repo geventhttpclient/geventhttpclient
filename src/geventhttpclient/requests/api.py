@@ -37,6 +37,9 @@ def request(method: str, url: str | URL, **kw: Any) -> RequestsResponse:
     :param timeout: (optional) How many seconds to wait for the server to send data
         before giving up, as a float, or a :ref:`(connect timeout, read
         timeout) <timeouts>` tuple. The read timeout applies to sending too.
+        Unlike requests, which then waits without limit, ``None`` keeps the
+        timeouts of the engine, 5 seconds to connect and 5 seconds for every
+        wait on the connection.
     :type timeout: float or tuple
     :param allow_redirects: (optional) Boolean. Enable/disable GET/OPTIONS/POST/PUT/PATCH/DELETE/HEAD redirection. Defaults to ``True``.
     :type allow_redirects: bool

@@ -249,11 +249,13 @@ class RequestsResponse(useragent.CompatResponse):
 
         An incremental decoder reassembles multibyte characters that straddle
         chunk boundaries, the way requests does; undecodable bytes are
-        replaced.
+        replaced, also an incomplete character at the end of the body.
         """
         decoder = _getincrementaldecoder(encoding or self.encoding or "utf-8")(errors="replace")
         for chunk in self._iter_decoded(max(int(chunk_size), 1)):
             yield decoder.decode(chunk)
+        if rest := decoder.decode(b"", final=True):
+            yield rest
 
     def iter_lines(
         self,

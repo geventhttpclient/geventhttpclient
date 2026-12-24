@@ -239,6 +239,45 @@ def test_iterators_undo_the_content_encoding(iterate, encoding, content_first):
         assert iterate(response) == _TEXT
 
 
+def _open_httpx_stream(body, headers=()):
+    """Return the context of a streamed httpx response with headers and
+    body, from a transport that keeps the body unread."""
+
+    def handler(request):
+        return httpx_library.Response(200, headers=headers, stream=httpx_library.ByteStream(body))
+
+    client = httpx_library.Client(transport=httpx_library.MockTransport(handler))
+    return client.stream("GET", BASE)
+
+
+# each iterator of httpx that takes a chunk size, with what it yields
+_CHUNKING_ITERATORS = {
+    "iter_bytes": lambda r: list(r.iter_bytes(4)),
+    "iter_text": lambda r: list(r.iter_text(4)),
+    "iter_raw": lambda r: list(r.iter_raw(4)),
+}
+
+
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+@pytest.mark.parametrize(
+    "iterate", list(_CHUNKING_ITERATORS.values()), ids=list(_CHUNKING_ITERATORS)
+)
+def test_streamed_chunks_match_httpx(iterate, encoding):
+    """Every chunk but the last has the chunk size, in bytes or characters,
+    whatever the chunks received and decoded."""
+    with (
+        wsgiserver(_encoded_text_app),
+        Client() as client,
+        client.stream("GET", f"{BASE}/{encoding}") as response,
+    ):
+        ours = iterate(response)
+    header_lines, encode = _CONTENT_ENCODINGS[encoding]
+    headers = [("Content-Type", "text/plain; charset=utf-8")]
+    headers += [("Content-Encoding", line) for line in header_lines]
+    with _open_httpx_stream(encode(_TEXT.encode()), headers) as response:
+        assert ours == iterate(response)
+
+
 # each iterator that reads the body from the stream, per surface, with the
 # error that surface raises when the stream was already consumed
 _STREAMING_ITERATORS = {
@@ -399,10 +438,22 @@ def test_num_bytes_downloaded_counts_the_received_body(consume):
 # each answer, as status line, header fields and body
 _ANSWERS = {
     "text": ("200 OK", [("Content-Type", "text/plain; charset=utf-8")], "a\nü\r\nb".encode()),
+    # every line break of str.splitlines
+    "line-breaks": (
+        "200 OK",
+        [("Content-Type", "text/plain; charset=utf-8")],
+        "a\x0bb\x0cc\x1cd\x1de\x1ef\x85g\u2028h\u2029i\r\nj\rk\nl\r".encode(),
+    ),
     "json-without-charset": ("200 OK", [("Content-Type", "application/json")], b'{"a": 1}'),
     "latin-1": ("200 OK", [("Content-Type", "text/html; charset=latin-1")], "ü".encode("latin-1")),
     "unknown-charset": ("200 OK", [("Content-Type", "text/plain; charset=x-unknown")], b"a"),
     "undecodable": ("200 OK", [("Content-Type", "text/plain")], b"a\xffb"),
+    # the body ends within a multibyte character
+    "truncated-multibyte": (
+        "200 OK",
+        [("Content-Type", "text/plain; charset=utf-8")],
+        "a\nü".encode()[:-1],
+    ),
     "own-reason-phrase": ("201 Fine", [], b""),
     "redirect": ("301 Moved Permanently", [("Location", "/target")], b""),
     "redirect-without-location": ("302 Found", [], b""),
@@ -433,11 +484,17 @@ def _describe_response(response, status_error):
                 "is_server_error",
                 "is_error",
                 "charset_encoding",
+                "default_encoding",
                 "encoding",
                 "text",
+                "is_closed",
+                "is_stream_consumed",
+                "extensions",
             )
         },
         "read": [response.read(), response.read()],
+        "iter_bytes": list(response.iter_bytes(3)),
+        "iter_text": list(response.iter_text(3)),
         "iter_lines": list(response.iter_lines()),
         "raise_for_status": raised,
     }
@@ -461,6 +518,83 @@ def test_response_matches_httpx(status, fields, body):
         extensions={"reason_phrase": reason_phrase.encode(), "http_version": b"HTTP/1.1"},
     )
     assert ours == _describe_response(theirs, httpx_library.HTTPStatusError)
+
+
+_STREAMED_BODY = b"0123456789"
+
+# each access to a streamed response
+_STREAM_ACCESSES = {
+    "unread": lambda response: None,
+    "iter_raw-partial": lambda response: next(response.iter_raw(1)),
+    "iter_bytes-complete": lambda response: list(response.iter_bytes()),
+    "read": lambda response: response.read(),
+    "close": lambda response: response.close(),
+}
+
+
+def _describe_stream_state(response):
+    """Return what the httpx API tells about the state of a streamed response."""
+    try:
+        elapsed = type(response.elapsed)
+    except RuntimeError as error:
+        elapsed = type(error)
+    return {
+        "is_closed": response.is_closed,
+        "is_stream_consumed": response.is_stream_consumed,
+        "elapsed": elapsed,
+    }
+
+
+@pytest.mark.parametrize("access", list(_STREAM_ACCESSES.values()), ids=list(_STREAM_ACCESSES))
+def test_stream_state_matches_httpx(access):
+    """A streamed response is closed and its stream consumed when httpx says
+    so: reading the body to its end closes it."""
+    handler, _ = answering_handler(
+        b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(_STREAMED_BODY) + _STREAMED_BODY
+    )
+    with (
+        server(handler),
+        Client() as client,
+        gevent.Timeout(3),
+        client.stream("GET", BASE) as response,
+    ):
+        access(response)
+        ours = _describe_stream_state(response)
+    with _open_httpx_stream(_STREAMED_BODY) as response:
+        access(response)
+        theirs = _describe_stream_state(response)
+    assert ours == theirs
+
+
+def test_elapsed_lasts_until_the_body_is_read():
+    """Like in httpx, elapsed ends when the response is closed, here when the
+    body that comes 0.1 s after the head was read, not with the head."""
+
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
+        gevent.sleep(0.1)
+        sock.sendall(b"body")
+
+    with server(handler), Client() as client, gevent.Timeout(3):
+        response = client.get(BASE)
+    assert response.elapsed >= timedelta(seconds=0.1)
+
+
+@pytest.mark.parametrize(
+    "default_encoding",
+    ["utf-8", "latin-1", lambda content: "latin-1"],
+    ids=["utf-8", "latin-1", "function"],
+)
+def test_default_encoding_matches_httpx(default_encoding):
+    """The default encoding decodes a body whose Content-Type names no charset."""
+    body = "\u00fc".encode("latin-1")
+    handler, _ = answering_handler(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n" + body)
+    with server(handler), Client() as client, gevent.Timeout(3):
+        response = client.get(BASE)
+    response.default_encoding = default_encoding
+    theirs = httpx_library.Response(200, content=body, default_encoding=default_encoding)
+    assert (response.encoding, response.text) == (theirs.encoding, theirs.text)
 
 
 def test_setting_the_encoding_after_the_text_raises():
@@ -632,7 +766,7 @@ def test_module_functions_take_the_arguments_of_httpx(kw, field, expected):
     assert received[0].headers[field] == expected
 
 
-def test_elapsed_and_cookies_are_inherited_from_requests_surface():
+def test_elapsed_and_cookies_of_a_read_response():
     with wsgiserver(app), Client() as client:
         response = client.request("GET", f"{BASE}/target")
         assert isinstance(response.elapsed, timedelta)
@@ -1011,6 +1145,48 @@ def test_client_sends_its_cookies(cookies):
     with header_echo_server() as received, Client(cookies=cookies) as client:
         client.get(BASE)
     assert received[0].headers["cookie"] == "a=1; b=2"
+
+
+def _describe_sent_request(headers, query):
+    """Return what a client sent of what its headers, cookies and params set."""
+    return {
+        "x-test": headers.get("x-test"),
+        "cookie": headers.get("cookie"),
+        "has-user-agent": "user-agent" in headers,
+        "query": query,
+    }
+
+
+# each change of the headers, cookies and params of a client
+_CLIENT_CHANGES = {
+    "headers-item": lambda client: client.headers.update({"X-Test": "1"}),
+    "headers": lambda client: setattr(client, "headers", {"X-Test": "1"}),
+    "cookies": lambda client: setattr(client, "cookies", {"a": "1"}),
+    "params": lambda client: setattr(client, "params", {"a": "1"}),
+    "params-str": lambda client: setattr(client, "params", "a=1&b=2"),
+}
+
+
+@pytest.mark.parametrize("change", list(_CLIENT_CHANGES.values()), ids=list(_CLIENT_CHANGES))
+def test_client_attributes_match_httpx(change):
+    """What is changed on the headers, cookies and params of a client is sent
+    with the next request, like in httpx."""
+    with header_echo_server() as received, Client() as client:
+        change(client)
+        client.get(f"{BASE}/")
+    query = received[0].request_line.split()[1].partition("?")[2]
+    ours = _describe_sent_request(received[0].headers, query)
+
+    sent = []
+
+    def handler(request):
+        sent.append(_describe_sent_request(request.headers, request.url.query.decode()))
+        return httpx_library.Response(200)
+
+    with httpx_library.Client(transport=httpx_library.MockTransport(handler)) as client:
+        change(client)
+        client.get(f"{BASE}/")
+    assert ours == sent[0]
 
 
 def test_verify_with_an_ssl_context_is_not_supported():

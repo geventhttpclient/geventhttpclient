@@ -60,7 +60,7 @@ class BasicAuth:
         return self.token.decode("latin-1")
 
     def __repr__(self) -> str:
-        return f"BasicAuth(username={self._username!r}, encoding={self._encoding!r})"
+        return f"{type(self).__name__}(username={self._username!r}, encoding={self._encoding!r})"
 
 
 # Anything that resolve_auth() knows how to turn into a header value.

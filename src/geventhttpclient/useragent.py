@@ -406,6 +406,7 @@ class CompatResponse:
         "_request",
         "_response",
         "_sent_request",
+        "_started",
         "headers",
     )
 
@@ -416,6 +417,8 @@ class CompatResponse:
     _cached_content: bytes
     _cached_raw_content: bytes
     _elapsed: float | None
+    # the time.monotonic() when the request of this response was sent
+    _started: float | None
     _history: list["CompatResponse"]
     # set once an iterator or .content starts to read the body from the
     # stream; iterators keep nothing of it, as a body may be large
@@ -439,6 +442,7 @@ class CompatResponse:
         self._sent_request = sent_request
         self.headers = self._response._headers_index
         self._elapsed = None
+        self._started = None
         self._history = []
         self._is_stream_consumed = False
 
@@ -682,15 +686,7 @@ class UserAgent:
         self.max_redirects = int(max_redirects)
         self.max_retries = int(max_retries)
         self.retry_delay = retry_delay
-        self.default_headers = HTTPClient.DEFAULT_HEADERS.copy()
-        if headers:
-            self.default_headers.update(headers)
-            if self.drop_none_headers:
-                # requests semantics: leave out the headers whose value is
-                # None
-                self.default_headers = filter_invalid_fields(self.default_headers)
-            else:
-                check_header_values(self.default_headers)
+        self._set_default_headers(headers)
         self.cookiejar = cookiejar
         # Forward the explicit args so HTTPClient / HTTPClientPool pick
         # them up; previously only ``**kw`` carried them, which made
@@ -705,6 +701,19 @@ class UserAgent:
         # headers of the agent or of a request leaves them out
         kw["headers"] = dict.fromkeys(HTTPClient.DEFAULT_HEADERS)
         self.clientpool = HTTPClientPool(**kw)
+
+    def _set_default_headers(self, headers: HeadersDataType | None) -> None:
+        """Set the headers sent with every request: the default headers of
+        HTTPClient updated with headers."""
+        self.default_headers = HTTPClient.DEFAULT_HEADERS.copy()
+        if headers:
+            self.default_headers.update(headers)
+            if self.drop_none_headers:
+                # requests semantics: leave out the headers whose value is
+                # None
+                self.default_headers = filter_invalid_fields(self.default_headers)
+            else:
+                check_header_values(self.default_headers)
 
     def close(self) -> None:
         self.clientpool.close()
@@ -866,6 +875,7 @@ class UserAgent:
                 try:
                     started = time.monotonic()
                     resp = self._urlopen(req)
+                    resp._started = started
                     resp._elapsed = time.monotonic() - started
                 except gevent.GreenletExit:
                     raise

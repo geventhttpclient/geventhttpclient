@@ -50,8 +50,8 @@ def test_error_is_one_class_on_every_import_path(name, old_module, bases):
 
 @pytest.mark.parametrize(
     "module_name",
-    ["geventhttpclient.errors", "geventhttpclient.useragent"],
-    ids=["errors", "useragent"],
+    ["geventhttpclient.errors", "geventhttpclient.useragent", "geventhttpclient"],
+    ids=["errors", "useragent", "root"],
 )
 def test_connection_error_is_a_deprecated_alias_of_request_error(module_name):
     module = importlib.import_module(module_name)

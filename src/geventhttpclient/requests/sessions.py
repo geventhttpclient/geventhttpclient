@@ -7,7 +7,7 @@ from http.cookiejar import CookieJar
 from typing import Any, cast
 
 from geventhttpclient import useragent
-from geventhttpclient.auth import resolve_auth
+from geventhttpclient.auth import AuthValue, resolve_auth
 from geventhttpclient.header import HeadersDataType, copy_headers
 from geventhttpclient.requests._translate import _raising_translated_errors
 from geventhttpclient.requests.models import RequestsRequest, RequestsResponse
@@ -17,6 +17,11 @@ from geventhttpclient.url import URL, ParamsDataType
 class Session(useragent.UserAgent):
     """This class mimics and blatantly borrows with all due respect
     from the excellent and rightfully popular Requests API.
+
+    Unlike requests, which waits without limit when no timeout is given, a
+    Session uses the timeouts of the engine: ``connection_timeout`` and
+    ``network_timeout``, 5 seconds each unless configured in the
+    constructor.
 
     Copyright of the original requests project:
 
@@ -121,7 +126,7 @@ class Session(useragent.UserAgent):
         headers: HeadersDataType | None = None,
         cookies: None = None,
         files: useragent.FilesInput | None = None,
-        auth: None = None,
+        auth: AuthValue = None,
         timeout: float | tuple[float, float] | None = None,
         allow_redirects: bool = True,
         proxies: None = None,
@@ -189,7 +194,9 @@ class Session(useragent.UserAgent):
                 )
         # auth: per-request value wins; falls back to the session-level
         # auth set on ``Session(...)``; non-BasicAuth/tuple/string values
-        # are rejected with a NotImplementedError.
+        # are rejected with a NotImplementedError. Like in requests and
+        # httpx, auth replaces an Authorization header of the session and of
+        # the request.
         try:
             request_auth = resolve_auth(auth)
         except NotImplementedError as error:
@@ -199,7 +206,7 @@ class Session(useragent.UserAgent):
         if request_auth is not None:
             # work on a copy, the caller keeps their own headers
             headers = copy_headers(headers)
-            headers.setdefault("Authorization", request_auth)
+            headers["Authorization"] = request_auth
 
         if json is not None:
             if data:

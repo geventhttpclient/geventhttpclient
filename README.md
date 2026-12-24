@@ -79,7 +79,7 @@ client.close()
 
 | You currently use...                | Switch to                                                         | Effort                      |
 |-------------------------------------|-------------------------------------------------------------------|-----------------------------|
-| `requests`                          | [`import geventhttpclient as requests`](#requests-compatible)     | change one import           |
+| `requests`                          | [`from geventhttpclient import requests`](#requests-compatible)   | change one import           |
 | `httpx`                             | [`from geventhttpclient import httpx`](#httpx-compatible)         | change one import           |
 | `http.client`                       | [`geventhttpclient.httplib`](#httpclient--httplib)                | change one import           |
 | `httplib2`, `urllib.request`        | [`geventhttpclient.httplib.patch()`](#httplib2-and-urllib-monkey-patching) | one line, before the import |
@@ -87,14 +87,16 @@ client.close()
 
 ### requests-compatible
 
-`import geventhttpclient as requests` gives the top level of `requests`: `request`, `get`, `post`,
-`put`, `patch`, `delete`, `head`, `options`, `Session`, `session()`, `Response`, `codes`, the
-module `exceptions` and the exceptions `requests` exports at its top level, like
+`import geventhttpclient as requests` gives the essentials of `requests`: `Session`, `session()`
+and the request functions `request`, `get`, `post`, `put`, `patch`, `delete`, `head` and
+`options`. For the full API of `requests`, use `from geventhttpclient import requests`: it also has
+`Response`, `codes`, the modules `exceptions`, `status_codes`, `auth` (with `HTTPBasicAuth`),
+`api`, `models` and `sessions`, and the exceptions `requests` exports at its top level, like
 `RequestException`, `ConnectionError`, `HTTPError` and `Timeout`. Code like the examples of the
-requests documentation runs unchanged:
+requests documentation runs unchanged with it:
 
 ```python
-import geventhttpclient as requests
+from geventhttpclient import requests
 
 try:
     r = requests.get("https://httpbingo.org/status/404", timeout=5)
@@ -111,8 +113,9 @@ with requests.Session() as s:
 Like in `requests`, the body of a response is read at once unless `stream=True`, a request is not
 retried unless the `Session` gets `max_retries`, and a header whose value is `None` is left out; in
 the request headers it also drops the session header of the same name, the default `User-Agent`
-included. The exceptions, in `geventhttpclient.requests.exceptions` and `geventhttpclient.requests`,
-have the names, bases and attributes of `requests.exceptions`. The error of the engine is the
+included. `auth`, of the request or else of the `Session`, replaces an `Authorization` header.
+The exceptions, in `geventhttpclient.requests.exceptions` and `geventhttpclient.requests`, have the
+names, bases and attributes of `requests.exceptions`. The error of the engine is the
 `__cause__`; a send timeout, `ConnectionError(('Connection aborted.', error))`, has it also in its
 args, where `requests` has a urllib3 error. A class for which the package has an exception of its
 own, like `ContentDecodingError`, `InvalidURL` or `ProxyError`, derives from that one too;
@@ -127,9 +130,14 @@ The deliberate differences:
   `network_timeout`, `max_retries`, `proxy_host`, `proxy_port`, `ssl_options`, `insecure`, ...
   Its `request()` refuses `timeout`, `verify` and `cert` with a `ValueError`, and `cookies`,
   `proxies` and `hooks` with a `NotImplementedError`. The functions like `get` take `timeout`.
-- Without a timeout, the timeouts of the `Session` apply instead of none.
-- `geventhttpclient.auth` has `BasicAuth`, not the classes of `requests.auth`; `auth` takes a
-  `BasicAuth` or a `(user, password)` tuple.
+- Without a timeout, `requests` waits without limit; a `Session` and the functions like `get` use
+  the timeouts of the engine instead, 5 seconds to connect (`connection_timeout`) and 5 seconds for
+  every wait on the connection (`network_timeout`).
+- `requests.auth` has `HTTPBasicAuth` only, which is a `BasicAuth`; its credentials are fixed at
+  construction, and it is not called on a request. `AuthBase`, `HTTPDigestAuth` and `HTTPProxyAuth`
+  do not exist: `auth` takes a `BasicAuth`, an `HTTPBasicAuth` or a `(user, password)` tuple and
+  turns it into the `Authorization` header. The credentials of a proxy are `proxy_user` and
+  `proxy_password` of the `Session`.
 - `Response` takes the response of the engine; it is not created empty.
 - `data` and `json` together raise a `ValueError`.
 - A timeout while the body is read raises `ReadTimeout`, not `ConnectionError`.
@@ -158,7 +166,10 @@ with httpx.Client() as client:
 
 Like in `httpx`, a client follows no redirects by default and at most 20, has a timeout of 5
 seconds, sends a request only once, and `request()` reads the body while `stream()` leaves it to
-the caller. A header whose value is `None` raises a `TypeError`.
+the caller. Reading the body to its end or closing the response ends its `elapsed` time, which
+raises a `RuntimeError` before. A header whose value is `None` raises a `TypeError`. `auth`, of the
+request or else of the client, replaces an `Authorization` header; `auth=None` on a request sends no
+auth.
 
 Deliberate differences, as the engine cannot support them:
 
@@ -167,11 +178,13 @@ Deliberate differences, as the engine cannot support them:
   `Proxy`, `create_ssl_context` and `main`. `Client` takes no `cert`, `http1`, `http2`, `mounts`,
   `transport`, `limits`, `event_hooks` or `default_encoding` and has no `build_request` and `send`;
   a request takes no `extensions`. Other keyword arguments of `Client` are options of the engine.
+  `Response` has no `next_request`, as there is no `send`, and its `extensions` hold
+  `http_version` and `reason_phrase`, no `network_stream`.
 - `Response.url` is a `str`, `Response.headers` the `Headers` of the engine (a repeated field is a
-  list), `Response.cookies` a `CookieJar`, `Response.request` the request of the engine, and
-  `elapsed` the time until the response head.
-- Per-request `cookies` and `timeout` raise `NotImplementedError`; configure them on the client. An
-  `Authorization` header wins over `auth`.
+  list), `Response.cookies` a `CookieJar` and `Response.request` the request of the engine.
+  `Client.headers` are the `Headers` of the engine, `Client.cookies` a `CookieJar` and
+  `Client.params` a `dict`, or the query string or pairs they were given as.
+- Per-request `cookies` and `timeout` raise `NotImplementedError`; configure them on the client.
 - A timeout applies `connect` and `read`, which bounds sending too; `write` and `pool` are not
   applied separately. `verify` takes `True`, `False` or a CA file; an `SSLContext` raises
   `NotImplementedError`. `proxy` takes an `http://` URL. `trust_env` is accepted, but the
@@ -425,10 +438,10 @@ root as well:
   requests-compatible `Session` raises a subclass that is a `TypeError` too, like in `requests`,
   and `geventhttpclient.httpx` raises `httpx.StreamConsumed`
 
-`geventhttpclient.ConnectionError` is the `ConnectionError` of requests. In
-`geventhttpclient.errors` and `geventhttpclient.useragent`, `ConnectionError` is a deprecated alias
-of `RequestError`; it warns on use and is not part of `import *`, so it does not shadow the builtin
-`ConnectionError`.
+`geventhttpclient.requests.ConnectionError` is the `ConnectionError` of requests. In the package
+root, `geventhttpclient.errors` and `geventhttpclient.useragent`, `ConnectionError` is a deprecated
+alias of `RequestError`; it warns on use and is not part of `import *`, so it does not shadow the
+builtin `ConnectionError`.
 
 The modules that defined them before, like `geventhttpclient.useragent`, still export them. The
 shims keep their stdlib-mirroring exceptions: `geventhttpclient.requests.exceptions` has the

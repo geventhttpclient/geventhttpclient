@@ -1,3 +1,4 @@
+import io as _io
 import json
 
 import pytest
@@ -196,17 +197,32 @@ def test_iter_content_default_chunk_size_and_empty_body():
     assert list(response.iter_content()) == []
 
 
-def test_iter_content_decodes_with_content_type_charset():
-    body = "héllo".encode()
-    response = _response_with_body(body, headers=b"Content-Type: text/plain; charset=utf-8\r\n")
-    assert list(response.iter_content(chunk_size=64, decode_unicode=True)) == ["héllo"]
+def _iter_content_of_requests(body, chunk_size):
+    """Return the decoded chunks requests yields for a utf-8 body."""
+    response = _real_requests.Response()
+    response.raw = _io.BytesIO(body)
+    response.encoding = "utf-8"
+    return list(response.iter_content(chunk_size=chunk_size, decode_unicode=True))
 
 
-def test_iter_content_decoded_reassembles_multibyte_characters_over_chunks():
-    """The incremental decoder must not replace characters split in half."""
-    body = "héllo".encode()  # the \xc3\xa9 straddles the size-2 boundary
+@pytest.mark.parametrize(
+    ("body", "chunk_size"),
+    [
+        ("héllo".encode(), 64),
+        # the \xc3\xa9 straddles the size-2 boundary
+        ("héllo".encode(), 2),
+        # the body ends within a multibyte character
+        ("hé".encode()[:-1], 2),
+    ],
+    ids=["one-chunk", "multibyte-over-chunks", "truncated-multibyte"],
+)
+def test_iter_content_decoded_matches_requests(body, chunk_size):
+    """The charset of the Content-Type decodes the chunks; a character split
+    over chunks is reassembled, and an incomplete one at the end of the body
+    is replaced, like in requests."""
     response = _response_with_body(body, headers=b"Content-Type: text/plain; charset=utf-8\r\n")
-    assert list(response.iter_content(chunk_size=2, decode_unicode=True)) == ["h", "él", "lo"]
+    ours = list(response.iter_content(chunk_size=chunk_size, decode_unicode=True))
+    assert ours == _iter_content_of_requests(body, chunk_size)
 
 
 def test_iter_content_chunk_size_must_be_positive():
@@ -695,11 +711,67 @@ def test_headers_instance_together_with_json_and_auth(client_class):
     assert tenant_fields == [("X-Tenant", "a")]
 
 
-@pytest.mark.parametrize("client_class", [_Session, _httpx.Client])
-def test_authorization_header_wins_over_auth_in_any_case(client_class):
-    with _header_echo_server() as received, client_class(auth=("user", "pass")) as client:
-        client.get(f"{_BASE}/", headers={"authorization": "Bearer token"})
-    assert received[0].headers["authorization"] == "Bearer token"
+def _get_authorization_of_requests(session_headers, request_headers, session_auth, request_auth):
+    """Return the Authorization header that requests sends."""
+    session = _real_requests.Session()
+    session.headers.update(session_headers or {})
+    session.auth = session_auth
+    request = _real_requests.Request("GET", _BASE, headers=request_headers, **request_auth)
+    return session.prepare_request(request).headers.get("Authorization")
+
+
+def _get_authorization_of_httpx(session_headers, request_headers, session_auth, request_auth):
+    """Return the Authorization header that httpx sends."""
+    sent = []
+
+    def handler(request):
+        sent.append(request.headers.get("Authorization"))
+        return _real_httpx.Response(200)
+
+    transport = _real_httpx.MockTransport(handler)
+    with _real_httpx.Client(
+        transport=transport, headers=session_headers, auth=session_auth
+    ) as client:
+        client.get(_BASE, headers=request_headers, **request_auth)
+    return sent[0]
+
+
+@pytest.mark.parametrize(
+    "request_auth",
+    [{}, {"auth": None}, {"auth": ("request", "pass")}],
+    ids=["no-request-auth", "request-auth-none", "request-auth"],
+)
+@pytest.mark.parametrize(
+    "session_auth", [None, ("session", "pass")], ids=["no-session-auth", "session-auth"]
+)
+@pytest.mark.parametrize(
+    "request_headers",
+    [None, {"Authorization": "Bearer request"}],
+    ids=["no-request-header", "request-header"],
+)
+@pytest.mark.parametrize(
+    "session_headers",
+    [None, {"Authorization": "Bearer session"}],
+    ids=["no-session-header", "session-header"],
+)
+@pytest.mark.parametrize(
+    ("client_class", "get_expected"),
+    [(_Session, _get_authorization_of_requests), (_httpx.Client, _get_authorization_of_httpx)],
+    ids=["requests", "httpx"],
+)
+def test_authorization_matches_the_library(
+    client_class, get_expected, session_headers, request_headers, session_auth, request_auth
+):
+    """auth, of the request or else of the session, replaces an Authorization
+    header of the session and of the request, like in requests and httpx;
+    auth=None is the session auth in requests and no auth in httpx."""
+    with (
+        _header_echo_server() as received,
+        client_class(headers=session_headers, auth=session_auth) as client,
+    ):
+        client.get(f"{_BASE}/", headers=request_headers, **request_auth)
+    expected = get_expected(session_headers, request_headers, session_auth, request_auth)
+    assert received[0].headers.get("authorization") == expected
 
 
 # ---------------------------------------------------------------------------
@@ -715,7 +787,9 @@ from unittest import mock as _mock
 
 import gevent as _gevent
 import gevent.event as _gevent_event
+import httpx as _real_httpx
 import requests as _real_requests
+import requests.auth as _real_requests_auth
 import requests.exceptions as _requests_exceptions
 import requests.status_codes as _requests_status_codes
 
@@ -747,10 +821,7 @@ _NOT_PROVIDED_REQUESTS_NAMES = {
     "cookies": "the cookie jar of requests; Session keeps an http.cookiejar.CookieJar",
     "help": "the bug report information of requests",
     "hooks": "Session has no event hooks",
-    "models": "Response is at the top level; the module is geventhttpclient.requests.models",
     "packages": "the aliases of the vendored modules of requests, like urllib3",
-    "sessions": "Session and session are at the top level; the module is "
-    "geventhttpclient.requests.sessions",
     "structures": "CaseInsensitiveDict; the headers are a geventhttpclient.header.Headers",
     "utils": "the helper functions of requests",
 }
@@ -761,6 +832,17 @@ _NOT_PROVIDED_REQUESTS_EXCEPTIONS = {
     "InvalidProxyURL": "Session takes the proxy as proxy_host and proxy_port, not as a URL",
     "RetryError": "a request is retried on errors only, not on a status, and the last "
     "error is raised",
+}
+
+_NOT_PROVIDED_REQUESTS_AUTH_NAMES = {
+    "AuthBase": "requests calls an auth on a PreparedRequest, which Session does not build; "
+    "auth is turned into an Authorization header",
+    "HTTPDigestAuth": "digest auth answers a challenge with a second request; auth is an "
+    "Authorization header sent with the first",
+    "HTTPProxyAuth": "the credentials for a proxy are the proxy_user and proxy_password of Session",
+    "extract_cookies_to_jar": "a helper of requests, imported into requests.auth",
+    "parse_dict_header": "a helper of requests, imported into requests.auth",
+    "to_native_string": "a helper of requests, imported into requests.auth",
 }
 
 
@@ -806,11 +888,12 @@ def _get_bases_in(cls, module, names):
 @pytest.mark.parametrize(
     ("theirs", "ours", "not_provided"),
     [
-        (_real_requests, _geventhttpclient, _NOT_PROVIDED_REQUESTS_NAMES),
+        (_real_requests, _requests, _NOT_PROVIDED_REQUESTS_NAMES),
         (_requests_exceptions, _exceptions, _NOT_PROVIDED_REQUESTS_EXCEPTIONS),
         (_requests_status_codes, _status_codes, {}),
+        (_real_requests_auth, _requests.auth, _NOT_PROVIDED_REQUESTS_AUTH_NAMES),
     ],
-    ids=["root", "exceptions", "status_codes"],
+    ids=["root", "exceptions", "status_codes", "auth"],
 )
 def test_public_names_match_requests(theirs, ours, not_provided):
     """Every public name of requests is provided with the same kind, the
@@ -836,6 +919,119 @@ def test_public_names_match_requests(theirs, ours, not_provided):
         # ContentDecodingError from a ValueError instead of a urllib3 error
         for builtin in (OSError, ValueError, TypeError, json.JSONDecodeError, Warning):
             assert issubclass(our_class, builtin) or not issubclass(their_class, builtin)
+
+
+def _send_with_basic_auth_of_requests(username, password):
+    """Return the Authorization header that requests sends for an
+    HTTPBasicAuth, or the type of the error it raises."""
+    request = _real_requests.Request(
+        "GET", _BASE, auth=_real_requests_auth.HTTPBasicAuth(username, password)
+    )
+    try:
+        return request.prepare().headers["Authorization"]
+    except UnicodeEncodeError as error:
+        return type(error)
+
+
+def _send_with_basic_auth_of_geventhttpclient(username, password):
+    """Return the Authorization header that a Session sends for
+    geventhttpclient.requests.auth.HTTPBasicAuth, or the type of the error it
+    raises."""
+    try:
+        auth = _requests.auth.HTTPBasicAuth(username, password)
+    except UnicodeEncodeError as error:
+        return type(error)
+    with _header_echo_server() as received, _Session() as session:
+        session.get(f"{_BASE}/", auth=auth)
+    return received[0].headers["authorization"]
+
+
+_BASIC_AUTH_CREDENTIALS = {
+    "ascii": ("user", "pass"),
+    "latin-1": ("\u00fcser", "p\u00e4ss"),
+    "bytes": (b"us\xffer", b"pass"),
+    "beyond-latin-1": ("\u20acuser", "pass"),
+}
+
+
+@pytest.mark.parametrize(
+    ("username", "password"),
+    list(_BASIC_AUTH_CREDENTIALS.values()),
+    ids=list(_BASIC_AUTH_CREDENTIALS),
+)
+def test_http_basic_auth_sends_what_requests_sends(username, password):
+    """from geventhttpclient import requests; requests.auth.HTTPBasicAuth
+    works as auth, with the latin-1 encoding of requests."""
+    assert _send_with_basic_auth_of_geventhttpclient(
+        username, password
+    ) == _send_with_basic_auth_of_requests(username, password)
+
+
+@pytest.mark.parametrize(
+    ("username", "password"),
+    [
+        credentials
+        for name, credentials in _BASIC_AUTH_CREDENTIALS.items()
+        if name != "beyond-latin-1"
+    ],
+    ids=[name for name in _BASIC_AUTH_CREDENTIALS if name != "beyond-latin-1"],
+)
+def test_http_basic_auth_has_the_attributes_of_requests(username, password):
+    ours = _requests.auth.HTTPBasicAuth(username, password)
+    theirs = _real_requests_auth.HTTPBasicAuth(username, password)
+    assert (ours.username, ours.password) == (theirs.username, theirs.password)
+    assert ours == theirs
+    assert theirs == ours
+    assert ours != _real_requests_auth.HTTPBasicAuth(username, b"other")
+
+
+# the names of requests that the package root has, for
+# "import geventhttpclient as requests"
+_ROOT_REQUESTS_NAMES = [
+    "Session",
+    "session",
+    "request",
+    "get",
+    "options",
+    "head",
+    "post",
+    "put",
+    "patch",
+    "delete",
+]
+# the names of requests that only geventhttpclient.requests has
+_NOT_AT_THE_ROOT = [
+    "Response",
+    "codes",
+    "status_codes",
+    "exceptions",
+    "ConnectTimeout",
+    "HTTPError",
+    "JSONDecodeError",
+    "ReadTimeout",
+    "RequestException",
+    "Timeout",
+    "TooManyRedirects",
+    "URLRequired",
+    "FileModeWarning",
+    "RequestsDependencyWarning",
+]
+
+
+def test_package_root_has_the_essentials_of_requests():
+    """import geventhttpclient as requests gives Session, session() and the
+    request functions of geventhttpclient.requests; the rest of requests,
+    like its exceptions, codes and auth, only geventhttpclient.requests has.
+    The root keeps the core: auth is geventhttpclient.auth, ConnectionError
+    the deprecated alias of RequestError."""
+    assert [name for name in _ROOT_REQUESTS_NAMES if name not in _geventhttpclient.__all__] == []
+    for name in _ROOT_REQUESTS_NAMES:
+        assert getattr(_geventhttpclient, name) is getattr(_requests, name), name
+    assert [name for name in _NOT_AT_THE_ROOT if hasattr(_geventhttpclient, name)] == []
+    assert _geventhttpclient.auth.__name__ == "geventhttpclient.auth"
+    assert _geventhttpclient.api is _released_api
+    with pytest.warns(DeprecationWarning):
+        assert _geventhttpclient.ConnectionError is _errors.RequestError
 
 
 @pytest.mark.parametrize("name", _exceptions.__all__)
@@ -1129,10 +1325,10 @@ def _docs_app(environ, start_response):
 
 
 def _get_like_the_requests_docs(url, **kwargs):
-    """The error handling of the requests documentation, with geventhttpclient
-    imported as requests. Returns the body, or the name of the except clause
-    that caught the error."""
-    import geventhttpclient as requests
+    """The error handling of the requests documentation, with the requests
+    interface of geventhttpclient, which has the exceptions. Returns the body,
+    or the name of the except clause that caught the error."""
+    from geventhttpclient import requests
 
     try:
         r = requests.get(url, **kwargs)
