@@ -15,7 +15,14 @@ from geventhttpclient.http2.errors import HTTP2Error, HTTP2TimeoutError
 from geventhttpclient.http2.pool import HTTP2ConnectionPool
 from geventhttpclient.http2.session import RECEIVE_WINDOW_SIZE
 
-from .servers import CERT_FILE, KEY_FILE, H1OnlyTestServer, H2ServerConfig, H2TestServer
+from .servers import (
+    CERT_FILE,
+    KEY_FILE,
+    TRUST_TEST_CA,
+    H1OnlyTestServer,
+    H2ServerConfig,
+    H2TestServer,
+)
 
 RequestLog = list[tuple[str, str, dict[str, str], bytes]]
 
@@ -34,7 +41,7 @@ def echo_server() -> Iterator[tuple[H2TestServer, RequestLog]]:
 
 
 def make_client(server: Any, host: str = "127.0.0.1", **kw: Any) -> HTTPClient:
-    kw.setdefault("insecure", True)
+    kw.setdefault("ssl_options", TRUST_TEST_CA)
     return HTTPClient(host, port=server.port, ssl=True, http2=True, **kw)
 
 
@@ -185,7 +192,9 @@ def silent_server() -> Iterator[int]:
 
 @pytest.mark.parametrize("option", ["timeout", "idle_timeout"])
 def test_timeout_is_kept_and_frees_the_stream(silent_server: int, option: str) -> None:
-    client = HTTPClient("127.0.0.1", port=silent_server, ssl=True, http2=True, insecure=True)
+    client = HTTPClient(
+        "127.0.0.1", port=silent_server, ssl=True, http2=True, ssl_options=TRUST_TEST_CA
+    )
     try:
         started = time.monotonic()
         with pytest.raises(HTTP2TimeoutError) as excinfo:
@@ -207,7 +216,9 @@ def test_interrupted_caller_leaves_no_stream_behind(silent_server: int) -> None:
     """``gevent.Timeout`` is how gevent code bounds a call. The stream of
     the abandoned request must not stay open: enough of them reach the
     peer's concurrency limit and stall the session for everybody."""
-    client = HTTPClient("127.0.0.1", port=silent_server, ssl=True, http2=True, insecure=True)
+    client = HTTPClient(
+        "127.0.0.1", port=silent_server, ssl=True, http2=True, ssl_options=TRUST_TEST_CA
+    )
     try:
         with pytest.raises(gevent.Timeout), gevent.Timeout(0.2):
             client.request_h2("GET", "/")

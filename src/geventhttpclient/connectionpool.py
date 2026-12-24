@@ -476,12 +476,6 @@ def init_ssl_context(
     ssl_context.check_hostname = check_hostname
     if check_hostname:
         ssl_context.verify_mode = gevent.ssl.CERT_REQUIRED
-    else:
-        # ``insecure`` mode: turn certificate verification off
-        # entirely. ``create_default_context`` defaults to
-        # ``CERT_REQUIRED`` regardless of ``check_hostname``, so we
-        # must override explicitly.
-        ssl_context.verify_mode = gevent.ssl.CERT_NONE
 
     _load_client_certificate(ssl_context, ssl_options)
 

@@ -52,6 +52,8 @@ KEY_FILE = os.environ.get(
     "GEVENTHTTPCLIENT_TEST_KEY",
     os.path.join(_CERTS_DIR, "localhost.key"),
 )
+# The ssl_options of a client that trusts the test servers
+TRUST_TEST_CA = {"ca_certs": CERT_FILE}
 
 # Default response builder: returns ``{"status": int, "headers": list,
 # "body": bytes}`` for a given request. Tests can replace this via the
@@ -143,8 +145,8 @@ class H2TestServer:
         ctx = gevent.ssl.SSLContext(gevent.ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(certfile=CERT_FILE, keyfile=KEY_FILE)
         ctx.set_alpn_protocols(["h2", "http/1.1"])
-        # Self-signed cert is the only thing we offer; tests opt in via
-        # ``insecure=True`` on the client.
+        # Self-signed cert is the only thing we offer; tests trust it
+        # with ``ssl_options=TRUST_TEST_CA`` on the client.
         self._sock = gevent.socket.socket()
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind(self._listen_addr)

@@ -1,13 +1,14 @@
 """HTTP/2 with certificate verification switched on.
 
-Most HTTP/2 tests pass ``insecure=True`` because TLS is not their
-subject. These do not: the test servers present the self-signed
-``tests/certs/localhost.crt``, issued for ``localhost`` and ``127.0.0.1``, and
-the client has to be told to trust it, exactly like on the HTTP/1.1
-path (``ssl_options`` / ``ssl_context_factory``).
+The test servers present the self-signed ``tests/certs/localhost.crt``,
+issued for ``localhost`` and ``127.0.0.1``, and the client has to be told
+to trust it, exactly like on the HTTP/1.1 path (``ssl_options`` /
+``ssl_context_factory``). Most HTTP/2 tests do so with
+``ssl_options=TRUST_TEST_CA``; these test the verification itself.
 """
 
 import ssl
+import warnings
 from collections.abc import Iterator
 from typing import Any
 
@@ -16,9 +17,7 @@ import pytest
 from geventhttpclient import HTTPClient, Session, requests
 from geventhttpclient.http2.session import HTTP2ResponseHandle
 
-from .servers import CERT_FILE, H1OnlyTestServer, H2TestServer
-
-TRUST_TEST_CA = {"ca_certs": CERT_FILE}
+from .servers import CERT_FILE, TRUST_TEST_CA, H1OnlyTestServer, H2TestServer
 
 
 @pytest.fixture
@@ -79,12 +78,46 @@ def test_certificate_for_another_host_is_rejected(h2_server: H2TestServer) -> No
         client.close()
 
 
-def test_insecure_skips_verification(h2_server: H2TestServer) -> None:
-    client = make_client(h2_server, insecure=True)
+@pytest.mark.parametrize(
+    "server_class",
+    [pytest.param(H2TestServer, id="h2"), pytest.param(H1OnlyTestServer, id="http1-fallback")],
+)
+@pytest.mark.parametrize(
+    ("ssl_options", "accepted"),
+    [
+        pytest.param(
+            {**TRUST_TEST_CA, "server_hostname": "example.com"}, True, id="trusted-for-another-host"
+        ),
+        pytest.param({}, False, id="self-signed-not-in-ca-certs"),
+    ],
+)
+def test_insecure_skips_only_the_host_name_check(
+    server_class: type[H2TestServer | H1OnlyTestServer], ssl_options: dict, accepted: bool
+) -> None:
+    """Like on HTTP/1.1, ``insecure=True`` accepts a certificate that does
+    not name the host, but still verifies its chain."""
+    with server_class() as server:
+        client = make_client(server, insecure=True, ssl_options=ssl_options)
+        try:
+            if accepted:
+                assert client.request_h2("GET", "/get").status_code == 200
+            else:
+                with pytest.raises(ssl.SSLCertVerificationError, match="self-signed certificate"):
+                    client.request_h2("GET", "/get")
+        finally:
+            client.close()
+
+
+def test_ignored_ssl_option_warns_only_when_the_client_is_made(h2_server: H2TestServer) -> None:
+    """As on HTTP/1.1, an ignored argument of ssl.wrap_socket is reported
+    when the client is made, not again for each HTTP/2 connection."""
+    ssl_options = {**TRUST_TEST_CA, "cert_reqs": ssl.CERT_NONE}
+    with pytest.warns(UserWarning, match="cert_reqs"):
+        client = make_client(h2_server, ssl_options=ssl_options)
     try:
-        handle = client.request_h2("GET", "/")
-        assert handle.status_code == 200
-        assert handle.session.sock.context.verify_mode == ssl.CERT_NONE
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert client.request_h2("GET", "/").status_code == 200
     finally:
         client.close()
 

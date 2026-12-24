@@ -288,7 +288,7 @@ def test_get_retries_then_succeeds() -> None:
     # H2TestServer so the test is deterministic (a live-server
     # round trip plus transient-failure injection would be flaky
     # -- the network error path is unit-level by nature).
-    from .servers import H2TestServer
+    from .servers import TRUST_TEST_CA, H2TestServer
 
     with H2TestServer() as server:
         real_open = HTTP2ConnectionPool._open_socket
@@ -303,7 +303,7 @@ def test_get_retries_then_succeeds() -> None:
         HTTP2ConnectionPool._open_socket = flaky_open  # type: ignore[method-assign]
         try:
             client = _make_http_client(
-                HTTP2ConnectionPool(insecure=True),
+                HTTP2ConnectionPool(ssl_options=TRUST_TEST_CA),
                 host="127.0.0.1",
                 port=server.port,
             )

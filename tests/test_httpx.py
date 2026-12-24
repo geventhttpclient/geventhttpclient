@@ -921,12 +921,13 @@ def _get_imported_modules(source, package):
 
 def _get_imports_of_module(name):
     """Return the geventhttpclient modules that the module name imports; a
-    compiled extension imports none."""
-    module = sys.modules[name]
-    path = Path(module.__file__)
+    compiled extension imports none. The module is found, not imported, so
+    that a module that needs an optional dependency is followed too."""
+    spec = importlib.util.find_spec(name)
+    path = Path(spec.origin)
     if path.suffix != ".py":
         return set()
-    return _get_imported_modules(path.read_text(encoding="utf-8"), module.__package__)
+    return _get_imported_modules(path.read_text(encoding="utf-8"), spec.parent)
 
 
 @pytest.mark.parametrize(

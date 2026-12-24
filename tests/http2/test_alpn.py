@@ -67,14 +67,14 @@ def test_http2_then_h1_server_falls_back() -> None:
     fallback. Returns ``HTTPSocketPoolResponse`` (has
     ``_sent_request``), not a stream handle.
     """
-    from .servers import H1OnlyTestServer
+    from .servers import TRUST_TEST_CA, H1OnlyTestServer
 
     with H1OnlyTestServer() as server:
         c = HTTPClient(
             "127.0.0.1",
             port=server.port,
             ssl=True,
-            insecure=True,
+            ssl_options=TRUST_TEST_CA,
             http2=True,
             # Generous timeouts: the in-process TLS server takes
             # a moment to schedule on a busy hub and we don't
@@ -123,11 +123,13 @@ def test_http2_then_unreachable_raises_http2_error() -> None:
 def test_h1_pool_offers_http11_only() -> None:
     from geventhttpclient.connectionpool import SSLConnectionPool
 
-    from .servers import H2TestServer
+    from .servers import TRUST_TEST_CA, H2TestServer
 
     # The server would pick h2 if it were offered.
     with H2TestServer() as server:
-        pool = SSLConnectionPool("127.0.0.1", server.port, "127.0.0.1", server.port, insecure=True)
+        pool = SSLConnectionPool(
+            "127.0.0.1", server.port, "127.0.0.1", server.port, ssl_options=TRUST_TEST_CA
+        )
         sock = pool._create_socket()
         try:
             assert sock.selected_alpn_protocol() == "http/1.1"
@@ -180,6 +182,8 @@ def test_timeout_surfaces_as_connection_error() -> None:
 
     from geventhttpclient.http2.errors import HTTP2Error
 
+    from .servers import TRUST_TEST_CA
+
     listener, ctx = _tls_listener()
     port = listener.getsockname()[1]
     held = []
@@ -192,7 +196,7 @@ def test_timeout_surfaces_as_connection_error() -> None:
     t = threading.Thread(target=accept_and_hang, daemon=True)
     t.start()
 
-    c = HTTPClient("127.0.0.1", port=port, ssl=True, insecure=True, http2=True)
+    c = HTTPClient("127.0.0.1", port=port, ssl=True, ssl_options=TRUST_TEST_CA, http2=True)
     try:
         with pytest.raises(HTTP2Error, match="did not arrive"):
             c.request_h2(
@@ -211,6 +215,8 @@ def test_timeout_surfaces_as_connection_error() -> None:
 def test_peer_abort_surfaces_as_connection_error() -> None:
     import threading
 
+    from .servers import TRUST_TEST_CA
+
     listener, ctx = _tls_listener()
     port = listener.getsockname()[1]
 
@@ -225,7 +231,7 @@ def test_peer_abort_surfaces_as_connection_error() -> None:
     t = threading.Thread(target=accept_and_abort, daemon=True)
     t.start()
 
-    c = HTTPClient("127.0.0.1", port=port, ssl=True, insecure=True, http2=True)
+    c = HTTPClient("127.0.0.1", port=port, ssl=True, ssl_options=TRUST_TEST_CA, http2=True)
     try:
         with pytest.raises(ConnectionError):
             c.request_h2(

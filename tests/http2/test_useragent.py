@@ -30,7 +30,7 @@ from geventhttpclient.errors import PoolClosedError, StreamConsumedError
 from geventhttpclient.http2.errors import HTTP2Error, HTTP2TimeoutError
 from geventhttpclient.useragent import BadStatusCode, RetriesExceeded, UserAgent
 
-from .servers import H2ServerConfig, H2TestServer
+from .servers import TRUST_TEST_CA, H2ServerConfig, H2TestServer
 
 
 def _json_echo(method: str, path: str, headers, body: bytes) -> dict[str, object]:
@@ -49,7 +49,7 @@ def _ua_server():
     """Spin up an ephemeral h2 server and yield ``(UserAgent,
     server_port)`` -- cleanup is automatic."""
     with H2TestServer(config=H2ServerConfig(handler=_json_echo)) as server:
-        ua = UserAgent(http2=True, insecure=True)
+        ua = UserAgent(http2=True, ssl_options=TRUST_TEST_CA)
         try:
             yield ua, server.port
         finally:
@@ -156,7 +156,7 @@ def test_post_body_reaches_server() -> None:
     with H2TestServer(
         config=H2ServerConfig(handler=handler),
     ) as server:
-        ua = UserAgent(http2=True, insecure=True)
+        ua = UserAgent(http2=True, ssl_options=TRUST_TEST_CA)
         try:
             r = ua.urlopen(
                 f"https://127.0.0.1:{server.port}/upload",
@@ -173,7 +173,7 @@ def test_post_body_reaches_server() -> None:
 
 
 def test_connection_refused_raises() -> None:
-    ua = UserAgent(http2=True, insecure=True)
+    ua = UserAgent(http2=True, ssl_options=TRUST_TEST_CA)
     try:
         with pytest.raises(Exception):
             # Closed port -> connection refused.
@@ -209,7 +209,7 @@ def status_server():
 
 
 def test_error_status_raises_bad_status_code(status_server) -> None:
-    ua = UserAgent(http2=True, insecure=True)
+    ua = UserAgent(http2=True, ssl_options=TRUST_TEST_CA)
     try:
         with pytest.raises(BadStatusCode) as excinfo:
             ua.urlopen(f"{status_server}/404")
@@ -222,7 +222,7 @@ def test_error_status_raises_bad_status_code(status_server) -> None:
 
 
 def test_debug_stream_logs_the_conversation(status_server) -> None:
-    ua = UserAgent(http2=True, insecure=True)
+    ua = UserAgent(http2=True, ssl_options=TRUST_TEST_CA)
     log = io.StringIO()
     try:
         ua.urlopen(f"{status_server}/200", debug_stream=log)
@@ -232,7 +232,7 @@ def test_debug_stream_logs_the_conversation(status_server) -> None:
 
 
 def test_requests_surface_on_http2(status_server) -> None:
-    with Session(http2=True, insecure=True) as session:
+    with Session(http2=True, ssl_options=TRUST_TEST_CA) as session:
         ok = session.get(f"{status_server}/200")
         assert ok.ok
         assert ok.reason == ""  # HTTP/2 has no reason phrase
@@ -246,7 +246,7 @@ def test_requests_surface_on_http2(status_server) -> None:
 
 
 def test_httpx_surface_on_http2(status_server) -> None:
-    with httpx.Client(http2=True, insecure=True) as client:
+    with httpx.Client(http2=True, ssl_options=TRUST_TEST_CA) as client:
         ok = client.get(f"{status_server}/200")
         assert ok.http_version == "HTTP/2"
         ok.raise_for_status()
@@ -257,7 +257,7 @@ def test_httpx_surface_on_http2(status_server) -> None:
 
 
 def test_redirect_and_cookies_on_http2(status_server) -> None:
-    with Session(http2=True, insecure=True) as session:
+    with Session(http2=True, ssl_options=TRUST_TEST_CA) as session:
         response = session.get(f"{status_server}/redirect")
         assert response.status_code == 200
         assert [r.status_code for r in response.history] == [302]
@@ -296,7 +296,7 @@ def test_payload_is_sent_as_on_http1(make_payload) -> None:
         return {"status": 200, "headers": [], "body": b""}
 
     with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
-        ua = UserAgent(http2=True, insecure=True)
+        ua = UserAgent(http2=True, ssl_options=TRUST_TEST_CA)
         try:
             ua.urlopen(f"https://127.0.0.1:{server.port}/", method="POST", payload=make_payload())
         finally:
@@ -324,7 +324,7 @@ def _gzip_body(method: str, path: str, headers, body: bytes) -> dict[str, object
 def test_body_is_decoded_on_http2(consume) -> None:
     with (
         H2TestServer(config=H2ServerConfig(handler=_gzip_body)) as server,
-        Session(http2=True, insecure=True) as session,
+        Session(http2=True, ssl_options=TRUST_TEST_CA) as session,
     ):
         response = session.get(f"https://127.0.0.1:{server.port}/", stream=True)
         assert consume(response) == b"decoded body"
@@ -333,7 +333,7 @@ def test_body_is_decoded_on_http2(consume) -> None:
 def test_second_iteration_raises_stream_consumed_error_on_http2() -> None:
     with (
         H2TestServer(config=H2ServerConfig(handler=_gzip_body)) as server,
-        Session(http2=True, insecure=True) as session,
+        Session(http2=True, ssl_options=TRUST_TEST_CA) as session,
     ):
         response = session.get(f"https://127.0.0.1:{server.port}/", stream=True)
         assert b"".join(response.iter_content(4)) == b"decoded body"
@@ -365,7 +365,7 @@ def test_http2_errors_are_translated(client_class, handler, expected, cause) -> 
     """The error of the engine is the __cause__."""
     with (
         H2TestServer(config=H2ServerConfig(handler=handler)) as server,
-        client_class(http2=True, insecure=True, network_timeout=0.2) as client,
+        client_class(http2=True, ssl_options=TRUST_TEST_CA, network_timeout=0.2) as client,
         gevent.Timeout(5),
         pytest.raises(expected) as raised,
     ):
@@ -382,7 +382,7 @@ def test_http2_errors_are_translated(client_class, handler, expected, cause) -> 
 def test_closed_http2_pool_raises_pool_closed_error(status_server, client_class, expected):
     """As on HTTP/1.1: httpx raises the RuntimeError of a closed client,
     requests a ConnectionError."""
-    with client_class(http2=True, insecure=True) as client:
+    with client_class(http2=True, ssl_options=TRUST_TEST_CA) as client:
         client.clientpool.get_client(status_server).close()
         with pytest.raises(expected) as raised:
             client.get(f"{status_server}/200")
@@ -408,7 +408,7 @@ def test_timeout_is_retried_like_an_http1_socket_timeout() -> None:
 
     with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
         ua = RecordingUserAgent(
-            http2=True, insecure=True, network_timeout=0.2, max_retries=2, retry_delay=0
+            http2=True, ssl_options=TRUST_TEST_CA, network_timeout=0.2, max_retries=2, retry_delay=0
         )
         try:
             with pytest.raises(RetriesExceeded):

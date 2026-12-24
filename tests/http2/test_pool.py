@@ -90,10 +90,10 @@ def test_close_submits_goaway_frame() -> None:
     usable. ``H2TestServer.stop()`` returns promptly because the
     server's accept loop saw the GOAWAY and exited cleanly.
     """
-    from .servers import H2TestServer
+    from .servers import TRUST_TEST_CA, H2TestServer
 
     with H2TestServer() as server:
-        pool = HTTP2ConnectionPool(insecure=True)
+        pool = HTTP2ConnectionPool(ssl_options=TRUST_TEST_CA)
         session = pool.get_session("127.0.0.1", server.port)
         # Drain the initial preface so the session is healthy.
         session.flush_outbound()

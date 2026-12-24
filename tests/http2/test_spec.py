@@ -30,7 +30,7 @@ from geventhttpclient.client import HTTPClient
 from geventhttpclient.http2.errors import HTTP2Error
 from geventhttpclient.http2.session import HTTP2ResponseHandle, HTTP2Session
 
-from .servers import H2ServerConfig, H2TestServer
+from .servers import TRUST_TEST_CA, H2ServerConfig, H2TestServer
 
 
 def _drive(handle: HTTP2ResponseHandle, session: HTTP2Session) -> None:
@@ -51,7 +51,7 @@ def test_round_trip_get() -> None:
             "127.0.0.1",
             port=server.port,
             ssl=True,
-            insecure=True,
+            ssl_options=TRUST_TEST_CA,
             http2=True,
         )
         try:
@@ -71,7 +71,7 @@ def test_post_with_body() -> None:
             "127.0.0.1",
             port=server.port,
             ssl=True,
-            insecure=True,
+            ssl_options=TRUST_TEST_CA,
             http2=True,
         )
         try:
@@ -93,7 +93,7 @@ def test_concurrent_streams() -> None:
             "127.0.0.1",
             port=server.port,
             ssl=True,
-            insecure=True,
+            ssl_options=TRUST_TEST_CA,
             http2=True,
         )
         try:
@@ -129,7 +129,7 @@ def test_response_headers_parsed() -> None:
             "127.0.0.1",
             port=server.port,
             ssl=True,
-            insecure=True,
+            ssl_options=TRUST_TEST_CA,
             http2=True,
         )
         try:
@@ -154,7 +154,9 @@ def test_reset_stream_raises_http2_error() -> None:
         return {"reset": 0x2}  # INTERNAL_ERROR
 
     with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
-        client = HTTPClient("127.0.0.1", port=server.port, ssl=True, insecure=True, http2=True)
+        client = HTTPClient(
+            "127.0.0.1", port=server.port, ssl=True, ssl_options=TRUST_TEST_CA, http2=True
+        )
         try:
             with pytest.raises(HTTP2Error, match="INTERNAL_ERROR"):
                 client.request_h2("GET", "/")
@@ -175,7 +177,9 @@ def test_reset_is_retried_for_idempotent_methods_on_request() -> None:
         return _make_response_safe(method, path, headers, body)
 
     with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
-        client = HTTPClient("127.0.0.1", port=server.port, ssl=True, insecure=True, http2=True)
+        client = HTTPClient(
+            "127.0.0.1", port=server.port, ssl=True, ssl_options=TRUST_TEST_CA, http2=True
+        )
         try:
             handle = client.request_h2("GET", "/", max_retries=1)
             assert handle.status_code == 200
@@ -202,7 +206,9 @@ def test_refused_stream_is_retried_whatever_the_method() -> None:
         return _make_response_safe(method, path, headers, body)
 
     with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
-        client = HTTPClient("127.0.0.1", port=server.port, ssl=True, insecure=True, http2=True)
+        client = HTTPClient(
+            "127.0.0.1", port=server.port, ssl=True, ssl_options=TRUST_TEST_CA, http2=True
+        )
         try:
             handle = client.request_h2("POST", "/", body=b"payload")
             assert handle.status_code == 200
@@ -220,7 +226,9 @@ def test_persistently_refused_stream_gives_up() -> None:
         return {"reset": 0x7}  # REFUSED_STREAM
 
     with H2TestServer(config=H2ServerConfig(handler=handler)) as server:
-        client = HTTPClient("127.0.0.1", port=server.port, ssl=True, insecure=True, http2=True)
+        client = HTTPClient(
+            "127.0.0.1", port=server.port, ssl=True, ssl_options=TRUST_TEST_CA, http2=True
+        )
         try:
             with pytest.raises(HTTP2Error, match="REFUSED_STREAM"):
                 client.request_h2("GET", "/")
@@ -247,7 +255,7 @@ def test_local_settings_advertised() -> None:
             "127.0.0.1",
             port=server.port,
             ssl=True,
-            insecure=True,
+            ssl_options=TRUST_TEST_CA,
             http2=True,
         )
         try:
@@ -282,7 +290,7 @@ def test_trailer_round_trip() -> None:
             "127.0.0.1",
             port=server.port,
             ssl=True,
-            insecure=True,
+            ssl_options=TRUST_TEST_CA,
             http2=True,
         )
         try:
@@ -319,7 +327,7 @@ def test_trailer_with_zero_body_keeps_status_200() -> None:
             "127.0.0.1",
             port=server.port,
             ssl=True,
-            insecure=True,
+            ssl_options=TRUST_TEST_CA,
             http2=True,
         )
         try:
@@ -356,7 +364,7 @@ def test_early_hints_surface_and_dont_overwrite_status() -> None:
             "127.0.0.1",
             port=server.port,
             ssl=True,
-            insecure=True,
+            ssl_options=TRUST_TEST_CA,
             http2=True,
         )
         try:

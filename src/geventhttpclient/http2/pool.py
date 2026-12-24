@@ -61,10 +61,11 @@ class HTTP2ConnectionPool:
 
     Sockets are opened by :class:`SSLConnectionPool`, so address
     resolution, timeouts and TLS behave exactly like on the HTTP/1.1
-    path: the server certificate is verified against the same CA bundle
-    unless ``insecure`` is set, and ``ssl_options`` (``ca_certs``,
-    ``certfile``/``keyfile``, ``ciphers``, ``server_hostname``, ...),
-    ``ssl_context_factory`` and ``disable_ipv6`` have the same meaning.
+    path: the server certificate is verified against the same CA bundle,
+    ``insecure`` switches off only the check of the host name, and
+    ``ssl_options`` (``ca_certs``, ``certfile``/``keyfile``, ``ciphers``,
+    ``server_hostname``, ...), ``ssl_context_factory`` and
+    ``disable_ipv6`` have the same meaning.
     """
 
     def __init__(
@@ -202,16 +203,23 @@ class HTTP2ConnectionPool:
         HTTP/2 over plaintext (h2c) is not supported in this pool — the
         web has converged on ``https://`` for h2.
         """
+        # The context exists already, with ssl_options applied; the
+        # connector must not build (or ask the user's factory for) a
+        # second one, nor apply ssl_options to it again, which would
+        # repeat their warnings. It only needs the name sent as SNI.
+        sni_options = (
+            {"server_hostname": self.ssl_options["server_hostname"]}
+            if "server_hostname" in self.ssl_options
+            else {}
+        )
         connector = SSLConnectionPool(
             host,
             port,
             host,
             port,
             insecure=self.insecure,
-            # The context exists already; the connector must not build
-            # (or ask the user's factory for) a second one.
             ssl_context_factory=lambda cafile=None: self.ssl_context,
-            ssl_options=self.ssl_options,
+            ssl_options=sni_options,
             alpn_protocols=ALPN_PROTOCOLS,
             disable_ipv6=self.disable_ipv6,
             connection_timeout=self.connection_timeout,
