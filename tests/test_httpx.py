@@ -4,6 +4,7 @@ import ast
 import base64
 import enum
 import gzip
+import importlib.util
 import inspect
 import pkgutil
 import ssl
@@ -884,22 +885,58 @@ def test_names_show_as_names_of_the_package(name):
     assert getattr(httpx, name).__module__ == expected
 
 
-def _get_imported_modules(module):
-    """Return the geventhttpclient modules the source of module imports, also
-    under TYPE_CHECKING; a name imported from a package counts as the module
-    of that name where it is one. A compiled extension imports none."""
+def _get_imported_modules(source, package):
+    """Return the geventhttpclient modules that source, the code of a module
+    of package, imports, also under TYPE_CHECKING. A relative import is
+    resolved against package; a name imported from a package counts as the
+    module of that name where it is one."""
+    imported = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = importlib.util.resolve_name("." * node.level + (node.module or ""), package)
+            for alias in node.names:
+                name = f"{base}.{alias.name}"
+                imported.add(name if name in sys.modules else base)
+    return {name for name in imported if name.split(".")[0] == "geventhttpclient"}
+
+
+def _get_imports_of_module(name):
+    """Return the geventhttpclient modules that the module name imports; a
+    compiled extension imports none."""
+    module = sys.modules[name]
     path = Path(module.__file__)
     if path.suffix != ".py":
         return set()
-    imported = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            for alias in node.names:
-                name = f"{node.module}.{alias.name}"
-                imported.add(name if name in sys.modules else node.module)
-    return {name for name in imported if name.split(".")[0] == "geventhttpclient"}
+    return _get_imported_modules(path.read_text(encoding="utf-8"), module.__package__)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("import geventhttpclient.requests", {"geventhttpclient.requests"}),
+        ("from geventhttpclient.requests import Session", {"geventhttpclient.requests"}),
+        ("from geventhttpclient import requests", {"geventhttpclient.requests"}),
+        ("from ..requests import Session", {"geventhttpclient.requests"}),
+        ("from .. import requests", {"geventhttpclient.requests"}),
+        ("from ..requests.models import RequestsResponse", {"geventhttpclient.requests.models"}),
+        ("from . import _models", {"geventhttpclient.httpx._models"}),
+    ],
+    ids=[
+        "import",
+        "from-module",
+        "from-package",
+        "relative-from-module",
+        "relative-from-package",
+        "relative-from-submodule",
+        "relative-sibling",
+    ],
+)
+def test_imported_modules_are_found(source, expected):
+    """The import graph below sees an import of a module of the httpx
+    package, absolute or relative."""
+    assert _get_imported_modules(source, "geventhttpclient.httpx") == expected
 
 
 def test_httpx_does_not_import_the_requests_interface():
@@ -916,7 +953,7 @@ def test_httpx_does_not_import_the_requests_interface():
         name = pending.pop()
         if name not in reached:
             reached.add(name)
-            pending.extend(_get_imported_modules(sys.modules[name]) - {"geventhttpclient"})
+            pending.extend(_get_imports_of_module(name) - {"geventhttpclient"})
     assert "geventhttpclient.httpx._client" in reached
     assert sorted(name for name in reached if name.startswith("geventhttpclient.requests")) == []
 
