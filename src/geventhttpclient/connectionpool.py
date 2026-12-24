@@ -1,8 +1,12 @@
 import base64
+import inspect
 import os
 import select
+import sys
+import warnings
 from collections.abc import Callable
-from ssl import PROTOCOL_TLS_CLIENT, get_default_verify_paths
+from ssl import get_default_verify_paths
+from types import FrameType
 from typing import Any, ClassVar, cast
 
 import gevent.queue
@@ -299,6 +303,155 @@ class ConnectionPool:
         self._semaphore.release()
 
 
+# The keys of ssl_options, documented at SSLConnectionPool
+_SSL_OPTION_KEYS = frozenset(
+    {
+        "ca_certs",
+        "certfile",
+        "keyfile",
+        "password",
+        "ciphers",
+        "options",
+        "verify_flags",
+        "server_hostname",
+    }
+)
+
+# On the client side, PROTOCOL_TLS, also named PROTOCOL_SSLv23 and the
+# ssl_version of older versions, negotiates like PROTOCOL_TLS_CLIENT
+_CLIENT_PROTOCOLS = (gevent.ssl.PROTOCOL_TLS_CLIENT, gevent.ssl.PROTOCOL_TLS)
+
+
+def _get_protocols(context: gevent.ssl.SSLContext) -> tuple[object, ...]:
+    """Return the ssl_version values that negotiate like the protocol of
+    context, that protocol first."""
+    if context.protocol in _CLIENT_PROTOCOLS:
+        return (context.protocol, *_CLIENT_PROTOCOLS)
+    return (context.protocol,)
+
+
+# The other arguments of ssl.wrap_socket, which older versions passed
+# ssl_options to: the values that change nothing, the value the connection gets
+# first, and where another value comes from
+_WRAP_SOCKET_OPTIONS: dict[
+    str, tuple[Callable[[gevent.ssl.SSLContext], tuple[object, ...]], str]
+] = {
+    "cert_reqs": (
+        lambda context: (context.verify_mode,),
+        "the context of ssl_context_factory decides what is verified",
+    ),
+    "ssl_version": (_get_protocols, "the context of ssl_context_factory decides the protocol"),
+    "server_side": (lambda context: (False,), ""),
+    "do_handshake_on_connect": (lambda context: (True,), ""),
+    "suppress_ragged_eofs": (lambda context: (True,), ""),
+}
+
+
+_PACKAGE_DIR = os.path.dirname(__file__) + os.sep
+
+
+def _get_caller_stacklevel() -> int:
+    """Return the stacklevel for warnings.warn in the calling function that
+    points to the first frame outside this package, the code of the caller.
+
+    warnings.warn takes skip_file_prefixes for this only from Python 3.12 on.
+    """
+    frame: FrameType | None = sys._getframe(1)
+    stacklevel = 1
+    while frame is not None and frame.f_code.co_filename.startswith(_PACKAGE_DIR):
+        frame = frame.f_back
+        stacklevel += 1
+    return stacklevel
+
+
+def _check_ssl_option_keys(ssl_options: dict[str, Any]) -> None:
+    """Refuse a key of ssl_options that is neither an option nor an argument
+    of ssl.wrap_socket with a ValueError.
+    """
+    for key in ssl_options:
+        if key not in _SSL_OPTION_KEYS and key not in _WRAP_SOCKET_OPTIONS:
+            raise ValueError(
+                f"unknown key {key!r} in ssl_options, use {', '.join(sorted(_SSL_OPTION_KEYS))}"
+            )
+
+
+def _check_server_hostname(ssl_options: dict[str, Any], check_hostname: bool) -> None:
+    """Refuse an explicit server_hostname that no connection could use with a
+    ValueError: an empty one, or None while the host name is checked.
+
+    None without the check of the host name sends no SNI.
+    """
+    if "server_hostname" not in ssl_options:
+        return
+    server_hostname = ssl_options["server_hostname"]
+    if server_hostname == "":
+        raise ValueError("ssl_options['server_hostname'] is empty")
+    if server_hostname is None and check_hostname:
+        raise ValueError(
+            "ssl_options['server_hostname'] is None, but the host name is checked; "
+            "give a host name, or switch the check off with insecure=True"
+        )
+
+
+def _warn_about_ignored_ssl_options(
+    ssl_options: dict[str, Any], ssl_context: gevent.ssl.SSLContext
+) -> None:
+    """Warn about an argument of ssl.wrap_socket in ssl_options whose value
+    the connection with ssl_context does not get.
+    """
+    for key, value in ssl_options.items():
+        if key not in _WRAP_SOCKET_OPTIONS:
+            continue
+        get_applied_values, hint = _WRAP_SOCKET_OPTIONS[key]
+        applied_values = get_applied_values(ssl_context)
+        if value not in applied_values:
+            # a UserWarning, as a DeprecationWarning is not shown by default
+            warnings.warn(
+                f"ssl_options[{key!r}]={value!r} is ignored, the connection uses "
+                f"{applied_values[0]!r}" + (f"; {hint}" if hint else ""),
+                UserWarning,
+                stacklevel=_get_caller_stacklevel(),
+            )
+
+
+def _load_client_certificate(
+    ssl_context: gevent.ssl.SSLContext, ssl_options: dict[str, Any]
+) -> None:
+    """Load the client certificate of ssl_options into ssl_context.
+
+    certfile may hold the private key too, then keyfile is left out; password
+    decrypts the key. A keyfile or password without a certfile is refused with
+    a ValueError.
+    """
+    if "certfile" not in ssl_options:
+        for key in ("keyfile", "password"):
+            if key in ssl_options:
+                raise ValueError(f"ssl_options[{key!r}] needs a certfile")
+        return
+    ssl_context.load_cert_chain(
+        certfile=ssl_options["certfile"],
+        keyfile=ssl_options.get("keyfile"),
+        password=ssl_options.get("password"),
+    )
+
+
+def _create_ssl_context(
+    ssl_context_factory: Callable[..., gevent.ssl.SSLContext], ca_certs: str | None
+) -> gevent.ssl.SSLContext:
+    """Return a context of ssl_context_factory that trusts ca_certs.
+
+    A factory that takes cafile gets it, the context of any other one loads it.
+    An error raised inside the factory propagates.
+    """
+    try:
+        inspect.signature(ssl_context_factory).bind(cafile=ca_certs)
+    except (TypeError, ValueError):  # no cafile parameter, or no signature to tell
+        ssl_context = ssl_context_factory()
+        ssl_context.load_verify_locations(cafile=ca_certs)
+        return ssl_context
+    return ssl_context_factory(cafile=ca_certs)
+
+
 def init_ssl_context(
     ssl_context_factory: Callable[..., gevent.ssl.SSLContext],
     ca_certs: str | None,
@@ -315,21 +468,16 @@ def init_ssl_context(
     :return: Configured SSLContext instance
     """
     ssl_options = ssl_options or {}
+    _check_ssl_option_keys(ssl_options)
+    _check_server_hostname(ssl_options, check_hostname)
 
-    try:
-        ssl_context = ssl_context_factory(cafile=ca_certs)
-    except TypeError:
-        ssl_context = ssl_context_factory()
-        ssl_context.load_verify_locations(cafile=ca_certs)
+    ssl_context = _create_ssl_context(ssl_context_factory, ca_certs)
 
     ssl_context.check_hostname = check_hostname
     if check_hostname:
         ssl_context.verify_mode = gevent.ssl.CERT_REQUIRED
 
-    if "certfile" in ssl_options and "keyfile" in ssl_options:
-        ssl_context.load_cert_chain(
-            certfile=ssl_options["certfile"], keyfile=ssl_options["keyfile"]
-        )
+    _load_client_certificate(ssl_context, ssl_options)
 
     if "ciphers" in ssl_options:
         ssl_context.set_ciphers(ssl_options["ciphers"])
@@ -339,6 +487,7 @@ def init_ssl_context(
         if option in ssl_options:
             setattr(ssl_context, option, ssl_options[option])
 
+    _warn_about_ignored_ssl_options(ssl_options, ssl_context)
     return ssl_context
 
 
@@ -347,16 +496,22 @@ class SSLConnectionPool(ConnectionPool):
 
     :param host: hostname
     :param port: port
-    :param ssl_options: additional SSL options such as certfile, keyfile,
-        ciphers, options and verify_flags
+    :param ssl_options: the TLS options, a dict with any of the keys
+        ``ca_certs`` (the CA bundle; the one of the system or of certifi by
+        default), ``certfile`` (the client certificate, with its key unless
+        ``keyfile`` is given), ``keyfile``, ``password`` (of the key),
+        ``ciphers``, ``options`` and ``verify_flags`` (set on the context) and
+        ``server_hostname`` (sent as SNI and checked against the
+        certificate; None sends no SNI and needs ``insecure=True``). The other arguments of ``ssl.wrap_socket``, like
+        ``cert_reqs`` and ``ssl_version``, are accepted with the value the
+        connection gets anyway and are warned about as ignored with any other
+        value. Any other key raises a ValueError.
     :param ssl_context_factory: use `ssl.create_default_context` by default
         if provided. It must be a callable that returns a SSLContext.
     """
 
     default_options: ClassVar[dict[str, Any]] = {
         "ca_certs": _CA_CERTS,
-        "cert_reqs": gevent.ssl.CERT_REQUIRED,
-        "ssl_version": PROTOCOL_TLS_CLIENT,
     }
 
     def __init__(

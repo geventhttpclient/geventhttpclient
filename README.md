@@ -25,8 +25,8 @@ requests.get("https://github.com").text
   request bodies from generators. Memory stays flat.
 - **Drop-in compatible.** Switch from `requests`, `httpx`, `http.client`, `httplib2` or `urllib` by
   changing an import or adding one patch line. See [Choose your interface](#choose-your-interface).
-- **Secure by default.** SSL verification using the `certifi` CA bundle (the same one `requests`
-  ships).
+- **Secure by default.** SSL verification against the CA file of the system, as OpenSSL finds it,
+  or the `certifi` CA bundle (the one `requests` ships) where the system has no CA file.
 - **Modern packaging.** Python 3.11-3.15, wheels for common platforms, fully type annotated
   (`py.typed`).
 
@@ -369,6 +369,18 @@ client = HTTPClient(
 
 The same keyword arguments are accepted by `UserAgent` and `HTTPClientPool`. Any 2xx answer to
 the `CONNECT` request opens the tunnel; any other answer raises `ProxyError`.
+
+### TLS
+
+`insecure=True` (on `HTTPClient`, `UserAgent`, `HTTPClientPool` and the `Session` of the requests
+surface) switches off only the check of the host name. With the default context, the certificate
+chain is still verified, against `ssl_options={"ca_certs": ...}` or the default CA bundle, so a
+self-signed certificate is refused unless it is in `ca_certs`. With an `ssl_context_factory`, the
+context it returns decides whether the chain is verified.
+
+The name sent as SNI and checked against the certificate is `ssl_options["server_hostname"]`;
+without it, the host of the `Host` header given to `HTTPClient` when there is an
+`ssl_context_factory`, and the host of the client otherwise.
 
 ## Exceptions
 

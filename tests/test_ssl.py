@@ -1,9 +1,10 @@
 import http.client
 import os
+import re
 import ssl
+import warnings
 from contextlib import contextmanager
 from unittest import mock
-from unittest.mock import MagicMock, patch
 
 import dpkt.ssl
 import gevent.queue
@@ -21,6 +22,12 @@ from tests.common import LISTENER, stop_server
 BASEDIR = os.path.dirname(__file__)
 KEY = os.path.join(BASEDIR, "server.key")
 CERT = os.path.join(BASEDIR, "server.crt")
+# made with: cat server.key server.crt > server.pem
+KEY_AND_CERT = os.path.join(BASEDIR, "server.pem")
+# made with: openssl pkey -in server.key -aes256 -passout pass:geventhttpclient \
+#     -out server-encrypted.key
+ENCRYPTED_KEY = os.path.join(BASEDIR, "server-encrypted.key")
+ENCRYPTED_KEY_PASSWORD = "geventhttpclient"
 
 
 @contextmanager
@@ -93,22 +100,40 @@ def test_implicit_sni_from_host_in_ssl():
     assert sent_sni == server_host
 
 
-def test_implicit_sni_from_header_in_ssl():
-    server_host, server_port, sent_sni = _get_sni_sent_from_client(
-        headers={"host": "ololo_special_host"},
-    )
-    assert sent_sni == "ololo_special_host"
+@pytest.mark.parametrize(
+    ("client_args", "expected_sni"),
+    [
+        ({"headers": {"host": "ololo_special_host"}}, "ololo_special_host"),
+        ({"headers": {"Host": "ololo_special_host"}}, "ololo_special_host"),
+        ({"headers": {"Host": "ololo_special_host:8443"}}, "ololo_special_host"),
+        # no SNI is sent for an IP address
+        ({"headers": {"Host": "[::1]:8443"}}, None),
+        # the Host header is taken with an ssl_context_factory only
+        ({"headers": {"Host": "ololo_special_host"}, "ssl_context_factory": None}, "some_foo"),
+    ],
+    ids=["lowercase-name", "capitalized-name", "with-port", "ipv6-literal", "no-factory"],
+)
+def test_implicit_sni_from_header_in_ssl(client_args, expected_sni):
+    server_host, server_port, sent_sni = _get_sni_sent_from_client(**client_args)
+    assert sent_sni == expected_sni
 
 
-def test_explicit_sni_in_ssl():
+@pytest.mark.parametrize(
+    "server_hostname",
+    # None is allowed without the check of the host name, and sends no SNI
+    ["test_sni", None],
+    ids=["name", "none-unchecked"],
+)
+def test_explicit_sni_in_ssl(server_hostname):
     server_host, server_port, sent_sni = _get_sni_sent_from_client(
-        ssl_options={"server_hostname": "test_sni"},
+        ssl_options={"server_hostname": server_hostname},
         headers={"host": "ololo_special_host"},
     )
-    assert sent_sni == "test_sni"
+    assert sent_sni == server_hostname
 
 
 def _get_sni_sent_from_client(**additional_client_args):
+    additional_client_args.setdefault("ssl_context_factory", gevent.ssl.create_default_context)
     with sni_checker_server() as ctx:
         server_sock, server_greenlet = ctx
         server_addr, server_port = server_sock.getsockname()[:2]
@@ -128,7 +153,6 @@ def _get_sni_sent_from_client(**additional_client_args):
                 insecure=True,
                 ssl=True,
                 connection_timeout=0.1,
-                ssl_context_factory=gevent.ssl.create_default_context,
                 **additional_client_args,
             )
 
@@ -266,27 +290,6 @@ def check_client_cert_required(client):
         assert socket._context.verify_mode == gevent.ssl.CERT_REQUIRED
 
 
-@patch("ssl.create_default_context")
-def test_ssl_context_cert_and_keyfile(mock_create_default_context):
-    mock_ssl_context = MagicMock()
-    mock_create_default_context.return_value = mock_ssl_context
-
-    ssl_options = {
-        "certfile": "/path/to/certfile.pem",
-        "keyfile": "/path/to/keyfile.pem",
-        "ca_certs": "/path/to/ca-certificates.crt",
-    }
-    http_client = HTTPClient(
-        "github.com", ssl_context_factory=ssl.create_default_context, ssl_options=ssl_options
-    )
-
-    mock_create_default_context.assert_called_once_with(cafile=ssl_options["ca_certs"])
-    mock_ssl_context.load_cert_chain.assert_called_once_with(
-        certfile=ssl_options["certfile"], keyfile=ssl_options["keyfile"]
-    )
-    assert isinstance(http_client, HTTPClient)
-
-
 @pytest.mark.network
 def test_client_ssl():
     client = HTTPClient("github.com", ssl=True)
@@ -422,6 +425,7 @@ def mtls_server():
             ctx.minimum_version = gevent.ssl.TLSVersion.TLSv1_2
             conn = gevent.ssl.SSLSocket(plain, server_side=True, _context=ctx)
             seen.put(conn.recv(1024))
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             conn.close()
         except Exception as exc:
             seen.put(exc)
@@ -474,3 +478,78 @@ def test_server_without_client_certificate_is_refused():
         conn.close()
         outcome = seen.get(timeout=10)
         assert isinstance(outcome, gevent.ssl.SSLError), outcome
+
+
+@pytest.mark.parametrize(
+    ("ssl_options", "message"),
+    [
+        ({"keyfile": KEY}, "'keyfile'] needs a certfile"),
+        ({"password": ENCRYPTED_KEY_PASSWORD}, "'password'] needs a certfile"),
+        ({"check_hostname": False}, "unknown key 'check_hostname' in ssl_options"),
+        # refused before the files are loaded
+        (
+            {"certfile": os.path.join(BASEDIR, "missing.pem"), "cert_file": CERT},
+            "unknown key 'cert_file' in ssl_options",
+        ),
+        ({"server_hostname": None}, "ssl_options['server_hostname'] is None, but the host"),
+        ({"server_hostname": ""}, "ssl_options['server_hostname'] is empty"),
+    ],
+    ids=[
+        "keyfile-alone",
+        "password-alone",
+        "unknown-key",
+        "unknown-key-before-certfile",
+        "server-hostname-none-checked",
+        "server-hostname-empty",
+    ],
+)
+def test_ssl_options_are_refused(ssl_options, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        SSLConnectionPool("localhost", 443, "localhost", 443, ssl_options=ssl_options)
+
+
+@pytest.mark.parametrize(
+    ("ssl_options", "message"),
+    [
+        ({"cert_reqs": ssl.CERT_REQUIRED}, None),
+        (
+            {"cert_reqs": ssl.CERT_NONE},
+            r"ssl_options\['cert_reqs'\]=.*CERT_NONE.* is ignored.*decides what is verified$",
+        ),
+        ({"ssl_version": ssl.PROTOCOL_TLS_CLIENT}, None),
+        ({"ssl_version": ssl.PROTOCOL_SSLv23}, None),
+        (
+            {"ssl_version": ssl.PROTOCOL_TLS_SERVER},
+            r"ssl_options\['ssl_version'\]=.*TLS_SERVER.* is ignored",
+        ),
+        ({"server_side": False, "suppress_ragged_eofs": True}, None),
+        (
+            {"do_handshake_on_connect": False},
+            r"ssl_options\['do_handshake_on_connect'\]=False is ignored",
+        ),
+    ],
+    ids=[
+        "cert-reqs-applied",
+        "cert-reqs-ignored",
+        "ssl-version-applied",
+        "ssl-version-sslv23",
+        "ssl-version-ignored",
+        "wrap-socket-defaults",
+        "do-handshake-ignored",
+    ],
+)
+def test_wrap_socket_options_are_accepted_or_reported(ssl_options, message):
+    """Older versions passed ssl_options to ssl.wrap_socket. An argument of it
+    is accepted with the value the connection gets anyway and reported as
+    ignored with any other value."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _pool_context(**ssl_options)
+    reported = [warning for warning in caught if warning.category is UserWarning]
+    if message is None:
+        assert reported == []
+    else:
+        assert len(reported) == 1
+        assert re.match(message, str(reported[0].message)), reported[0].message
+        # the warning points to the code that made the pool, not into the package
+        assert reported[0].filename == __file__
