@@ -1141,6 +1141,48 @@ def test_client_sends_its_cookies(cookies):
     assert received[0].headers["cookie"] == "a=1; b=2"
 
 
+def _describe_sent_request(headers, query):
+    """Return what a client sent of what its headers, cookies and params set."""
+    return {
+        "x-test": headers.get("x-test"),
+        "cookie": headers.get("cookie"),
+        "has-user-agent": "user-agent" in headers,
+        "query": query,
+    }
+
+
+# each change of the headers, cookies and params of a client
+_CLIENT_CHANGES = {
+    "headers-item": lambda client: client.headers.update({"X-Test": "1"}),
+    "headers": lambda client: setattr(client, "headers", {"X-Test": "1"}),
+    "cookies": lambda client: setattr(client, "cookies", {"a": "1"}),
+    "params": lambda client: setattr(client, "params", {"a": "1"}),
+    "params-str": lambda client: setattr(client, "params", "a=1&b=2"),
+}
+
+
+@pytest.mark.parametrize("change", list(_CLIENT_CHANGES.values()), ids=list(_CLIENT_CHANGES))
+def test_client_attributes_match_httpx(change):
+    """What is changed on the headers, cookies and params of a client is sent
+    with the next request, like in httpx."""
+    with header_echo_server() as received, Client() as client:
+        change(client)
+        client.get(f"{BASE}/")
+    query = received[0].request_line.split()[1].partition("?")[2]
+    ours = _describe_sent_request(received[0].headers, query)
+
+    sent = []
+
+    def handler(request):
+        sent.append(_describe_sent_request(request.headers, request.url.query.decode()))
+        return httpx_library.Response(200)
+
+    with httpx_library.Client(transport=httpx_library.MockTransport(handler)) as client:
+        change(client)
+        client.get(f"{BASE}/")
+    assert ours == sent[0]
+
+
 def test_verify_with_an_ssl_context_is_not_supported():
     with pytest.raises(NotImplementedError):
         Client(verify=ssl.create_default_context())

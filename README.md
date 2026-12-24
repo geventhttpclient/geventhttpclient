@@ -180,6 +180,8 @@ Deliberate differences, as the engine cannot support them:
   `http_version` and `reason_phrase`, no `network_stream`.
 - `Response.url` is a `str`, `Response.headers` the `Headers` of the engine (a repeated field is a
   list), `Response.cookies` a `CookieJar` and `Response.request` the request of the engine.
+  `Client.headers` are the `Headers` of the engine, `Client.cookies` a `CookieJar` and
+  `Client.params` a `dict`, or the query string or pairs they were given as.
 - Per-request `cookies` and `timeout` raise `NotImplementedError`; configure them on the client.
 - A timeout applies `connect` and `read`, which bounds sending too; `write` and `pool` are not
   applied separately. `verify` takes `True`, `False` or a CA file; an `SSLContext` raises

@@ -11,7 +11,7 @@ from typing import Any, cast
 from urllib.parse import urljoin
 
 from geventhttpclient.auth import AuthValue, resolve_auth
-from geventhttpclient.header import HeadersDataType, copy_headers
+from geventhttpclient.header import Headers, HeadersDataType, copy_headers
 from geventhttpclient.httpx._config import (
     DEFAULT_MAX_REDIRECTS,
     DEFAULT_TIMEOUT_CONFIG,
@@ -82,10 +82,15 @@ class Client(Session):
     and win over the httpx parameters. ``trust_env`` is accepted, but the
     environment is not read. Per-request ``cookies`` and ``timeout`` are
     not implemented; configure them on the client.
+
+    Like in httpx, :attr:`headers`, :attr:`cookies` and :attr:`params` are
+    sent with every request and can be changed or set; they are the Headers
+    and the CookieJar of the engine and a dict, not the Headers, Cookies and
+    QueryParams of httpx.
     """
 
     response_type = Response
-    session_params: ParamsDataType | None
+    session_params: ParamsDataType
     follow_redirects: bool
     base_url: str | None
     auth_header: str | None
@@ -113,14 +118,7 @@ class Client(Session):
     ) -> None:
         self.base_url = base_url.rstrip("/") if base_url else None
         self.auth_header = resolve_auth(auth)
-        if params is None:
-            self.session_params = None
-        elif isinstance(params, Mapping):
-            self.session_params = dict(params)
-        else:
-            # ParamsDataType also covers query-string / bytes /
-            # iterable-of-tuples; carry them through unchanged.
-            self.session_params = params
+        self.params = params
         self.follow_redirects = follow_redirects
         self.trust_env = trust_env
         self.timeout = Timeout(timeout)
@@ -136,6 +134,43 @@ class Client(Session):
             **kw,
         }
         super().__init__(headers=headers, max_redirects=max_redirects, **kw)
+
+    @property
+    def headers(self) -> Headers:
+        """The headers sent with every request, the default headers of the
+        engine included; like in httpx, setting them keeps the default
+        headers they do not replace."""
+        return self.default_headers
+
+    @headers.setter
+    def headers(self, headers: HeadersDataType | None) -> None:
+        self._set_default_headers(headers)
+
+    @property
+    def cookies(self) -> CookieJar:
+        """The cookies sent with every request and set by the responses."""
+        # Session always has a CookieJar
+        return cast(CookieJar, self.cookiejar)
+
+    @cookies.setter
+    def cookies(self, cookies: CookieTypes) -> None:
+        self.cookiejar = _make_cookiejar(cookies)
+
+    @property
+    def params(self) -> ParamsDataType:
+        """The query parameters sent with every request: a dict, unless they
+        were given as a query string, bytes or pairs, which are kept as
+        given."""
+        return self.session_params
+
+    @params.setter
+    def params(self, params: ParamsDataType | None) -> None:
+        if params is None:
+            self.session_params = {}
+        elif isinstance(params, Mapping):
+            self.session_params = dict(params)
+        else:
+            self.session_params = params
 
     def _resolve_url(self, url: str | _URL) -> str:
         resolved = str(url)
