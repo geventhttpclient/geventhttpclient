@@ -164,8 +164,10 @@ with httpx.Client() as client:
 
 Like in `httpx`, a client follows no redirects by default and at most 20, has a timeout of 5
 seconds, sends a request only once, and `request()` reads the body while `stream()` leaves it to
-the caller. A header whose value is `None` raises a `TypeError`. `auth`, of the request or else of
-the client, replaces an `Authorization` header; `auth=None` on a request sends no auth.
+the caller. Reading the body to its end or closing the response ends its `elapsed` time, which
+raises a `RuntimeError` before. A header whose value is `None` raises a `TypeError`. `auth`, of the
+request or else of the client, replaces an `Authorization` header; `auth=None` on a request sends no
+auth.
 
 Deliberate differences, as the engine cannot support them:
 
@@ -177,8 +179,7 @@ Deliberate differences, as the engine cannot support them:
   `Response` has no `next_request`, as there is no `send`, and its `extensions` hold
   `http_version` and `reason_phrase`, no `network_stream`.
 - `Response.url` is a `str`, `Response.headers` the `Headers` of the engine (a repeated field is a
-  list), `Response.cookies` a `CookieJar`, `Response.request` the request of the engine, and
-  `elapsed` the time until the response head.
+  list), `Response.cookies` a `CookieJar` and `Response.request` the request of the engine.
 - Per-request `cookies` and `timeout` raise `NotImplementedError`; configure them on the client.
 - A timeout applies `connect` and `read`, which bounds sending too; `write` and `pool` are not
   applied separately. `verify` takes `True`, `False` or a CA file; an `SSLContext` raises

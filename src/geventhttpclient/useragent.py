@@ -406,6 +406,7 @@ class CompatResponse:
         "_request",
         "_response",
         "_sent_request",
+        "_started",
         "headers",
     )
 
@@ -416,6 +417,8 @@ class CompatResponse:
     _cached_content: bytes
     _cached_raw_content: bytes
     _elapsed: float | None
+    # the time.monotonic() when the request of this response was sent
+    _started: float | None
     _history: list["CompatResponse"]
     # set once an iterator or .content starts to read the body from the
     # stream; iterators keep nothing of it, as a body may be large
@@ -439,6 +442,7 @@ class CompatResponse:
         self._sent_request = sent_request
         self.headers = self._response._headers_index
         self._elapsed = None
+        self._started = None
         self._history = []
         self._is_stream_consumed = False
 
@@ -866,6 +870,7 @@ class UserAgent:
                 try:
                     started = time.monotonic()
                     resp = self._urlopen(req)
+                    resp._started = started
                     resp._elapsed = time.monotonic() - started
                 except gevent.GreenletExit:
                     raise

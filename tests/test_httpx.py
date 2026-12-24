@@ -481,7 +481,15 @@ _STREAM_ACCESSES = {
 
 def _describe_stream_state(response):
     """Return what the httpx API tells about the state of a streamed response."""
-    return {"is_closed": response.is_closed, "is_stream_consumed": response.is_stream_consumed}
+    try:
+        elapsed = type(response.elapsed)
+    except RuntimeError as error:
+        elapsed = type(error)
+    return {
+        "is_closed": response.is_closed,
+        "is_stream_consumed": response.is_stream_consumed,
+        "elapsed": elapsed,
+    }
 
 
 def _open_httpx_stream(body):
@@ -514,6 +522,21 @@ def test_stream_state_matches_httpx(access):
         access(response)
         theirs = _describe_stream_state(response)
     assert ours == theirs
+
+
+def test_elapsed_lasts_until_the_body_is_read():
+    """Like in httpx, elapsed ends when the response is closed, here when the
+    body that comes 0.1 s after the head was read, not with the head."""
+
+    def handler(sock, addr):
+        read_headers(sock)
+        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
+        gevent.sleep(0.1)
+        sock.sendall(b"body")
+
+    with server(handler), Client() as client, gevent.Timeout(3):
+        response = client.get(BASE)
+    assert response.elapsed >= timedelta(seconds=0.1)
 
 
 @pytest.mark.parametrize(
@@ -701,7 +724,7 @@ def test_module_functions_take_the_arguments_of_httpx(kw, field, expected):
     assert received[0].headers[field] == expected
 
 
-def test_elapsed_and_cookies_are_inherited_from_requests_surface():
+def test_elapsed_and_cookies_of_a_read_response():
     with wsgiserver(app), Client() as client:
         response = client.request("GET", f"{BASE}/target")
         assert isinstance(response.elapsed, timedelta)

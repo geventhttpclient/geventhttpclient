@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import codecs
+import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, nullcontext
+from datetime import timedelta
 from typing import Any
 
 from geventhttpclient.httpx._exceptions import (
@@ -47,6 +49,8 @@ class Response(RequestsResponse):
     #: knows too: ``http_version`` and ``reason_phrase`` as bytes; there is no
     #: ``network_stream``.
     extensions: dict[str, Any]
+    # the seconds from sending the request until the response was closed
+    _elapsed_until_closed: float | None = None
 
     def __init__(
         self,
@@ -155,10 +159,27 @@ class Response(RequestsResponse):
         ``.content`` or an iterator, like in httpx."""
         return self._is_stream_consumed
 
+    @property
+    def elapsed(self) -> timedelta:
+        """The time from sending the request until the response was closed,
+        which reading the body to its end does too, like in httpx.
+
+        Like in httpx, this raises RuntimeError before the response is closed.
+        """
+        if self._elapsed_until_closed is None:
+            raise RuntimeError(
+                "'.elapsed' may only be accessed after the response has been read or closed."
+            )
+        return timedelta(seconds=self._elapsed_until_closed)
+
     def release(self) -> None:
         """Release the connection and mark the response closed, like closing
-        a response in httpx."""
-        self.is_closed = True
+        a response in httpx; the first call takes the time of
+        :attr:`elapsed`."""
+        if not self.is_closed:
+            self.is_closed = True
+            if self._started is not None:
+                self._elapsed_until_closed = time.monotonic() - self._started
         super().release()
 
     # every body access goes through _read_body() or readline(), so counting
