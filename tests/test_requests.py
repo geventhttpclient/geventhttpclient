@@ -720,6 +720,7 @@ import requests.exceptions as _requests_exceptions
 import requests.status_codes as _requests_status_codes
 
 import geventhttpclient as _geventhttpclient
+from geventhttpclient import api as _released_api
 from geventhttpclient import errors as _errors
 from geventhttpclient.connectionpool import ConnectionPool as _ConnectionPool
 from geventhttpclient.requests import api as _requests_api
@@ -839,6 +840,11 @@ def test_public_names_match_requests(theirs, ours, not_provided):
 @pytest.mark.parametrize("name", _exceptions.__all__)
 def test_requests_module_exports_the_requests_exceptions(name):
     assert getattr(_requests, name) is getattr(_exceptions, name)
+
+
+@pytest.mark.parametrize("name", _released_api.__all__)
+def test_api_module_exports_the_request_functions(name):
+    assert getattr(_released_api, name) is getattr(_requests_api, name)
 
 
 @_contextmanager
