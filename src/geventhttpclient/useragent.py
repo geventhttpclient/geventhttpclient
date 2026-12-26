@@ -1350,6 +1350,10 @@ def _multipart_part(
         )
     if isinstance(data, str):
         data = data.encode("utf-8")
+    # RFC 2046 section 5.1.1: the boundary must not occur in the content, or
+    # the recipient takes what follows it for parts of their own
+    if b"\r\n--" + boundary in b"\r\n" + bytes(data):
+        raise ValueError("the multipart boundary occurs in the content of a part")
     return b"".join(
         (b"--", boundary, b"\r\n", b"\r\n".join(lines), b"\r\n\r\n", bytes(data), b"\r\n")
     )

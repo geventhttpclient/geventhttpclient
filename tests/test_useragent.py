@@ -523,6 +523,28 @@ def test_multipart_data_names_cannot_end_the_disposition_header():
     assert b"\r\nX-Injected" not in body
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(
+            b'X\r\n--b\r\nContent-Disposition: form-data; name="is_admin"\r\n\r\nt', id="inside"
+        ),
+        pytest.param(b"--b--\r\n", id="at-the-start"),
+    ],
+)
+def test_multipart_boundary_in_the_content_is_refused(content):
+    """RFC 2046 section 5.1.1: content that contains the delimiter of the
+    boundary would add parts of its own, so it is refused."""
+    with pytest.raises(ValueError, match="boundary occurs"):
+        _encode_multipart_formdata({"upload": ("evil.txt", content, None, None, "b")}, None)
+
+
+def test_multipart_content_with_the_boundary_text_but_no_delimiter_is_sent():
+    """Only a delimiter (CRLF, "--", boundary) is refused, not the bare text."""
+    body, _ = _encode_multipart_formdata({"f": ("a.txt", b"a--b b", None, None, "b")}, None)
+    assert b"\r\n\r\na--b b\r\n--b--\r\n" in body
+
+
 def test_multipart_extra_header_list_values_are_sent_as_lines():
     """A list value of an extra header of a part is sent as one line per item,
     like in the request head."""
