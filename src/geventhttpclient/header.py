@@ -14,6 +14,9 @@ from typing import Any, Self, cast, overload
 # smuggling builds on exactly those bytes (RFC 9112 section 5.2 deprecates
 # folding).
 _FIELD_VALUE_RE = re.compile(r"\A[\t\x20-\x7e\x80-\xff]*\Z")
+# RFC 9110 section 5.6.2: a token, which a field name (section 5.1) and a
+# method (section 9.1) are.
+_TOKEN_RE = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
 
 _dict_setitem = cast("Callable[[Headers, str, _StoredEntry], None]", dict.__setitem__)
 _dict_getitem = cast("Callable[[Headers, str], _StoredEntry]", dict.__getitem__)
@@ -391,6 +394,23 @@ def parse_content_type_charset(content_type: str) -> str | None:
             charset = parameter[len("charset=") :].strip().strip("\"'")
             return charset or None
     return None
+
+
+def is_token(value: object) -> bool:
+    """Check whether value is a token of RFC 9110 section 5.6.2, like a
+    field name or a method."""
+    return isinstance(value, str) and _TOKEN_RE.fullmatch(value) is not None
+
+
+def format_header_field(field: object) -> str:
+    """Return the text a request header field name is sent as.
+
+    RFC 9110 section 5.1: a field name is a token. Anything else, which
+    could split the request head, raises a ValueError.
+    """
+    if not is_token(field):
+        raise ValueError(f"invalid header field name {field!r}")
+    return field  # type: ignore[return-value]  # is_token checked it is a str
 
 
 def format_header_value(field: str, value: object) -> str:

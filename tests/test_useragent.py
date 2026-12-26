@@ -459,6 +459,56 @@ def test_multipart_too_long_tuple_raises():
         )
 
 
+@pytest.mark.parametrize(
+    ("field", "filename", "disposition"),
+    [
+        pytest.param(
+            "file",
+            'a.txt"\r\nContent-Disposition: form-data; name="is_admin"\r\n\r\ntrue',
+            b'Content-Disposition: form-data; name="file"; filename="a.txt%22%0D%0A'
+            b'Content-Disposition: form-data; name=%22is_admin%22%0D%0A%0D%0Atrue"',
+            id="filename-with-crlf",
+        ),
+        pytest.param(
+            "a\nb",
+            "c\rd",
+            b'Content-Disposition: form-data; name="a%0Ab"; filename="c%0Dd"',
+            id="name-with-lf-filename-with-cr",
+        ),
+        pytest.param(
+            'say "hi"',
+            "x.txt",
+            b'Content-Disposition: form-data; name="say %22hi%22"; filename="x.txt"',
+            id="double-quote",
+        ),
+    ],
+)
+def test_multipart_names_cannot_end_the_disposition_header(field, filename, disposition):
+    """Like the HTML standard's multipart/form-data encoding: LF, CR and the
+    double quote of a field or file name are percent-encoded, so a name
+    cannot add headers to its part."""
+    body, _ = _encode_multipart_formdata({field: (filename, b"data", None, None, "b")}, None)
+    assert body == b"--b\r\n" + disposition + b"\r\n\r\ndata\r\n--b--\r\n"
+
+
+@pytest.mark.parametrize(
+    ("content_type", "extra_headers"),
+    [
+        pytest.param("text/plain\r\nX-Injected: 1", None, id="content-type-with-crlf"),
+        pytest.param(None, {"X-Extra": "1\r\nX-Injected: 1"}, id="header-value-with-crlf"),
+        pytest.param(None, {"X-Extra\r\nX-Injected": "1"}, id="header-name-with-crlf"),
+        pytest.param(None, {"X Extra": "1"}, id="header-name-not-a-token"),
+    ],
+)
+def test_multipart_part_headers_with_line_breaks_are_refused(content_type, extra_headers):
+    """The content type and the extra headers of a part are checked like the
+    headers of a request, before anything is sent."""
+    files = {"file": ("a.txt", b"data", content_type, extra_headers)}
+    with header_echo_server() as received, pytest.raises(ValueError):
+        UserAgent().urlopen(LISTENER_URL, method="POST", files=files)
+    assert received == []
+
+
 def test_redirect():
     with wsgiserver(check_redirect()):
         resp = UserAgent().urlopen(LISTENER_URL)

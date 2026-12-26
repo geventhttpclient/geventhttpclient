@@ -47,6 +47,8 @@ from geventhttpclient.header import (
     check_header_values,
     copy_headers,
     filter_invalid_fields,
+    format_header_field,
+    format_header_value,
     parse_content_type_charset,
 )
 from geventhttpclient.response import HTTPSocketResponse
@@ -1313,8 +1315,10 @@ def _guess_filename(file: Any) -> str | None:  # type: ignore[return]
 
 
 def _quote_param(value: Any) -> str:
-    """Quote a Content-Disposition parameter value (HTML5 style)."""
-    return str(value).replace('"', "%22")
+    """Quote a Content-Disposition parameter value like the HTML standard's
+    multipart/form-data encoding: LF, CR and the double quote become %0A,
+    %0D and %22, so a field or file name cannot end the header."""
+    return str(value).replace("\n", "%0A").replace("\r", "%0D").replace('"', "%22")
 
 
 def _multipart_part(
@@ -1330,10 +1334,12 @@ def _multipart_part(
     if filename is not None:
         disposition += f'; filename="{_quote_param(filename)}"'
     lines = [disposition.encode()]
+    # the content type and the extra headers of a part are checked like the
+    # headers of the request: a line break would add headers to the part
     if content_type is not None:
-        lines.append(f"Content-Type: {content_type}".encode())
+        lines.append(f"Content-Type: {format_header_value('Content-Type', content_type)}".encode())
     for key, value in to_key_val_list(extra_headers or {}):
-        lines.append(f"{key}: {value}".encode())
+        lines.append(f"{format_header_field(key)}: {format_header_value(key, value)}".encode())
     if isinstance(data, str):
         data = data.encode("utf-8")
     return b"".join(
