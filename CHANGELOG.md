@@ -3,6 +3,22 @@
 API changes, deprecations and notable fixes. CI and packaging noise is
 left out unless it affects users of the package.
 
+## 2.7.1 (2026-12-26)
+
+### Security
+
+- A CR or LF in a multipart field or file name ended the `Content-Disposition` header of its part,
+  so an untrusted name could add headers to the part. CR and LF are now percent-encoded as `%0D` and
+  `%0A`, like the double quote, as in the HTML standard. Reported by Marco
+
+### Changed
+
+- The content type and the extra headers of a multipart part are checked like request headers: a
+  line break in a value or a field name that is not a token raises `ValueError` before anything is
+  sent, and a list value is sent as one line per item
+- A custom multipart boundary must be one of RFC 2046, and part content that contains the delimiter
+  of the boundary raises `ValueError`, as it would add parts of its own
+
 ## 2.7.0 (2026-12-24)
 
 ### Added
