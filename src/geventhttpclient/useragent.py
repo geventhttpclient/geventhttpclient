@@ -1314,6 +1314,10 @@ def _guess_filename(file: Any) -> str | None:  # type: ignore[return]
         return os.path.basename(name)
 
 
+# RFC 2046 section 5.1.1: 1 to 70 characters of bchars, not ending in a space
+_BOUNDARY_RE = re.compile(r"\A[0-9A-Za-z'()+_,\-./:=? ]{0,69}[0-9A-Za-z'()+_,\-./:=?]\Z")
+
+
 def _quote_param(value: Any) -> str:
     """Quote a Content-Disposition parameter value like the HTML standard's
     multipart/form-data encoding: LF, CR and the double quote become %0A,
@@ -1339,7 +1343,11 @@ def _multipart_part(
     if content_type is not None:
         lines.append(f"Content-Type: {format_header_value('Content-Type', content_type)}".encode())
     for key, value in to_key_val_list(extra_headers or {}):
-        lines.append(f"{format_header_field(key)}: {format_header_value(key, value)}".encode())
+        # a list value is sent as one line per item, like in the request head
+        lines.extend(
+            f"{format_header_field(key)}: {format_header_value(key, item)}".encode()
+            for item in (value if isinstance(value, (list, tuple)) else (value,))
+        )
     if isinstance(data, str):
         data = data.encode("utf-8")
     return b"".join(
@@ -1382,6 +1390,8 @@ def _encode_multipart_formdata(
     )
     if boundary is None:
         boundary = binascii.hexlify(os.urandom(16)).decode("ascii")
+    elif not isinstance(boundary, str) or not _BOUNDARY_RE.fullmatch(boundary):
+        raise ValueError(f"invalid multipart boundary {boundary!r}")
     boundary_bytes = boundary.encode("ascii")
 
     parts = []

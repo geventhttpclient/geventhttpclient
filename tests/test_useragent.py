@@ -492,21 +492,44 @@ def test_multipart_names_cannot_end_the_disposition_header(field, filename, disp
 
 
 @pytest.mark.parametrize(
-    ("content_type", "extra_headers"),
+    ("content_type", "extra_headers", "boundary"),
     [
-        pytest.param("text/plain\r\nX-Injected: 1", None, id="content-type-with-crlf"),
-        pytest.param(None, {"X-Extra": "1\r\nX-Injected: 1"}, id="header-value-with-crlf"),
-        pytest.param(None, {"X-Extra\r\nX-Injected": "1"}, id="header-name-with-crlf"),
-        pytest.param(None, {"X Extra": "1"}, id="header-name-not-a-token"),
+        pytest.param("text/plain\r\nX-Injected: 1", None, "b", id="content-type-with-crlf"),
+        pytest.param(None, {"X-Extra": "1\r\nX-Injected: 1"}, "b", id="header-value-with-crlf"),
+        pytest.param(None, {"X-Extra\r\nX-Injected": "1"}, "b", id="header-name-with-crlf"),
+        pytest.param(None, {"X Extra": "1"}, "b", id="header-name-not-a-token"),
+        pytest.param(None, None, "b\r\nX-Injected: 1", id="boundary-with-crlf"),
+        pytest.param(None, None, "b ", id="boundary-ending-in-a-space"),
+        pytest.param(None, None, "b" * 71, id="boundary-too-long"),
     ],
 )
-def test_multipart_part_headers_with_line_breaks_are_refused(content_type, extra_headers):
+def test_multipart_part_headers_with_line_breaks_are_refused(content_type, extra_headers, boundary):
     """The content type and the extra headers of a part are checked like the
-    headers of a request, before anything is sent."""
-    files = {"file": ("a.txt", b"data", content_type, extra_headers)}
+    headers of a request, and a boundary must be one of RFC 2046 section
+    5.1.1, before anything is sent."""
+    files = {"file": ("a.txt", b"data", content_type, extra_headers, boundary)}
     with header_echo_server() as received, pytest.raises(ValueError):
         UserAgent().urlopen(LISTENER_URL, method="POST", files=files)
     assert received == []
+
+
+def test_multipart_data_names_cannot_end_the_disposition_header():
+    """The names of the data fields of a multipart request are quoted like
+    the names of its files."""
+    body, _ = _encode_multipart_formdata(
+        {"file": ("a.txt", b"x", None, None, "b")}, {'f"\r\nX-Injected: 1': "v"}
+    )
+    assert b'name="f%22%0D%0AX-Injected: 1"\r\n\r\nv\r\n' in body
+    assert b"\r\nX-Injected" not in body
+
+
+def test_multipart_extra_header_list_values_are_sent_as_lines():
+    """A list value of an extra header of a part is sent as one line per item,
+    like in the request head."""
+    body, _ = _encode_multipart_formdata(
+        {"file": ("a.txt", b"x", None, {"X-Multi": ["a", "b"]}, "b")}, None
+    )
+    assert b"\r\nX-Multi: a\r\nX-Multi: b\r\n\r\nx\r\n" in body
 
 
 def test_redirect():
