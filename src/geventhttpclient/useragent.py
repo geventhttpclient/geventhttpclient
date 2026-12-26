@@ -47,6 +47,8 @@ from geventhttpclient.header import (
     check_header_values,
     copy_headers,
     filter_invalid_fields,
+    format_header_field,
+    format_header_value,
     parse_content_type_charset,
 )
 from geventhttpclient.response import HTTPSocketResponse
@@ -1312,9 +1314,15 @@ def _guess_filename(file: Any) -> str | None:  # type: ignore[return]
         return os.path.basename(name)
 
 
+# RFC 2046 section 5.1.1: 1 to 70 characters of bchars, not ending in a space
+_BOUNDARY_RE = re.compile(r"\A[0-9A-Za-z'()+_,\-./:=? ]{0,69}[0-9A-Za-z'()+_,\-./:=?]\Z")
+
+
 def _quote_param(value: Any) -> str:
-    """Quote a Content-Disposition parameter value (HTML5 style)."""
-    return str(value).replace('"', "%22")
+    """Quote a Content-Disposition parameter value like the HTML standard's
+    multipart/form-data encoding: LF, CR and the double quote become %0A,
+    %0D and %22, so a field or file name cannot end the header."""
+    return str(value).replace("\n", "%0A").replace("\r", "%0D").replace('"', "%22")
 
 
 def _multipart_part(
@@ -1330,12 +1338,22 @@ def _multipart_part(
     if filename is not None:
         disposition += f'; filename="{_quote_param(filename)}"'
     lines = [disposition.encode()]
+    # the content type and the extra headers of a part are checked like the
+    # headers of the request: a line break would add headers to the part
     if content_type is not None:
-        lines.append(f"Content-Type: {content_type}".encode())
+        lines.append(f"Content-Type: {format_header_value('Content-Type', content_type)}".encode())
     for key, value in to_key_val_list(extra_headers or {}):
-        lines.append(f"{key}: {value}".encode())
+        # a list value is sent as one line per item, like in the request head
+        lines.extend(
+            f"{format_header_field(key)}: {format_header_value(key, item)}".encode()
+            for item in (value if isinstance(value, (list, tuple)) else (value,))
+        )
     if isinstance(data, str):
         data = data.encode("utf-8")
+    # RFC 2046 section 5.1.1: the boundary must not occur in the content, or
+    # the recipient takes what follows it for parts of their own
+    if b"\r\n--" + boundary in b"\r\n" + bytes(data):
+        raise ValueError("the multipart boundary occurs in the content of a part")
     return b"".join(
         (b"--", boundary, b"\r\n", b"\r\n".join(lines), b"\r\n\r\n", bytes(data), b"\r\n")
     )
@@ -1376,6 +1394,8 @@ def _encode_multipart_formdata(
     )
     if boundary is None:
         boundary = binascii.hexlify(os.urandom(16)).decode("ascii")
+    elif not isinstance(boundary, str) or not _BOUNDARY_RE.fullmatch(boundary):
+        raise ValueError(f"invalid multipart boundary {boundary!r}")
     boundary_bytes = boundary.encode("ascii")
 
     parts = []

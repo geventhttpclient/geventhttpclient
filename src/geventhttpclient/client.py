@@ -24,15 +24,15 @@ from geventhttpclient.header import (
     HeadersDataType,
     check_header_values,
     filter_invalid_fields,
+    format_header_field,
     format_header_value,
+    is_token,
 )
 from geventhttpclient.response import HTTPResponse, HTTPSocketPoolResponse
 from geventhttpclient.url import DEFAULT_PORTS, URL
 
-# RFC 9110 section 9.1 and section 5.1: a method and a header field name
-# are tokens. Section 3: a request target carries no whitespace and no
+# RFC 9110 section 3: a request target carries no whitespace and no
 # control characters.
-_TOKEN_RE = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
 _REQUEST_TARGET_RE = re.compile(r"\A[^\x00-\x20\x7f]*\Z")
 
 # RFC 9110 section 9.2.1: GET, HEAD, OPTIONS, TRACE, PUT and DELETE are the
@@ -457,7 +457,7 @@ class HTTPClient:
         if headers is None:
             headers = {}
 
-        if not isinstance(method, str) or not _TOKEN_RE.fullmatch(method):
+        if not is_token(method):
             raise ValueError(f"invalid HTTP method {method!r}")
         if not isinstance(request_uri, str) or not _REQUEST_TARGET_RE.fullmatch(request_uri):
             raise ValueError(f"invalid request URI {request_uri!r}")
@@ -536,11 +536,14 @@ class HTTPClient:
         request = method + WHITESPACE + request_url + WHITESPACE + self.version + CRLF
 
         for field, value in header_fields.items():
-            if not isinstance(field, str) or not _TOKEN_RE.fullmatch(field):
-                raise ValueError(f"invalid header field name {field!r}")
             # the last guard before the wire, also for the values that
             # entered the headers without check_header_values
-            request += field + FIELD_VALUE_SEP + format_header_value(field, value) + CRLF
+            request += (
+                format_header_field(field)
+                + FIELD_VALUE_SEP
+                + format_header_value(field, value)
+                + CRLF
+            )
         request += CRLF
         return request
 

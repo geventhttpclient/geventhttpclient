@@ -459,6 +459,101 @@ def test_multipart_too_long_tuple_raises():
         )
 
 
+@pytest.mark.parametrize(
+    ("field", "filename", "disposition"),
+    [
+        pytest.param(
+            "file",
+            'a.txt"\r\nContent-Disposition: form-data; name="is_admin"\r\n\r\ntrue',
+            b'Content-Disposition: form-data; name="file"; filename="a.txt%22%0D%0A'
+            b'Content-Disposition: form-data; name=%22is_admin%22%0D%0A%0D%0Atrue"',
+            id="filename-with-crlf",
+        ),
+        pytest.param(
+            "a\nb",
+            "c\rd",
+            b'Content-Disposition: form-data; name="a%0Ab"; filename="c%0Dd"',
+            id="name-with-lf-filename-with-cr",
+        ),
+        pytest.param(
+            'say "hi"',
+            "x.txt",
+            b'Content-Disposition: form-data; name="say %22hi%22"; filename="x.txt"',
+            id="double-quote",
+        ),
+    ],
+)
+def test_multipart_names_cannot_end_the_disposition_header(field, filename, disposition):
+    """Like the HTML standard's multipart/form-data encoding: LF, CR and the
+    double quote of a field or file name are percent-encoded, so a name
+    cannot add headers to its part."""
+    body, _ = _encode_multipart_formdata({field: (filename, b"data", None, None, "b")}, None)
+    assert body == b"--b\r\n" + disposition + b"\r\n\r\ndata\r\n--b--\r\n"
+
+
+@pytest.mark.parametrize(
+    ("content_type", "extra_headers", "boundary"),
+    [
+        pytest.param("text/plain\r\nX-Injected: 1", None, "b", id="content-type-with-crlf"),
+        pytest.param(None, {"X-Extra": "1\r\nX-Injected: 1"}, "b", id="header-value-with-crlf"),
+        pytest.param(None, {"X-Extra\r\nX-Injected": "1"}, "b", id="header-name-with-crlf"),
+        pytest.param(None, {"X Extra": "1"}, "b", id="header-name-not-a-token"),
+        pytest.param(None, None, "b\r\nX-Injected: 1", id="boundary-with-crlf"),
+        pytest.param(None, None, "b ", id="boundary-ending-in-a-space"),
+        pytest.param(None, None, "b" * 71, id="boundary-too-long"),
+    ],
+)
+def test_multipart_part_headers_with_line_breaks_are_refused(content_type, extra_headers, boundary):
+    """The content type and the extra headers of a part are checked like the
+    headers of a request, and a boundary must be one of RFC 2046 section
+    5.1.1, before anything is sent."""
+    files = {"file": ("a.txt", b"data", content_type, extra_headers, boundary)}
+    with header_echo_server() as received, pytest.raises(ValueError):
+        UserAgent().urlopen(LISTENER_URL, method="POST", files=files)
+    assert received == []
+
+
+def test_multipart_data_names_cannot_end_the_disposition_header():
+    """The names of the data fields of a multipart request are quoted like
+    the names of its files."""
+    body, _ = _encode_multipart_formdata(
+        {"file": ("a.txt", b"x", None, None, "b")}, {'f"\r\nX-Injected: 1': "v"}
+    )
+    assert b'name="f%22%0D%0AX-Injected: 1"\r\n\r\nv\r\n' in body
+    assert b"\r\nX-Injected" not in body
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(
+            b'X\r\n--b\r\nContent-Disposition: form-data; name="is_admin"\r\n\r\nt', id="inside"
+        ),
+        pytest.param(b"--b--\r\n", id="at-the-start"),
+    ],
+)
+def test_multipart_boundary_in_the_content_is_refused(content):
+    """RFC 2046 section 5.1.1: content that contains the delimiter of the
+    boundary would add parts of its own, so it is refused."""
+    with pytest.raises(ValueError, match="boundary occurs"):
+        _encode_multipart_formdata({"upload": ("evil.txt", content, None, None, "b")}, None)
+
+
+def test_multipart_content_with_the_boundary_text_but_no_delimiter_is_sent():
+    """Only a delimiter (CRLF, "--", boundary) is refused, not the bare text."""
+    body, _ = _encode_multipart_formdata({"f": ("a.txt", b"a--b b", None, None, "b")}, None)
+    assert b"\r\n\r\na--b b\r\n--b--\r\n" in body
+
+
+def test_multipart_extra_header_list_values_are_sent_as_lines():
+    """A list value of an extra header of a part is sent as one line per item,
+    like in the request head."""
+    body, _ = _encode_multipart_formdata(
+        {"file": ("a.txt", b"x", None, {"X-Multi": ["a", "b"]}, "b")}, None
+    )
+    assert b"\r\nX-Multi: a\r\nX-Multi: b\r\n\r\nx\r\n" in body
+
+
 def test_redirect():
     with wsgiserver(check_redirect()):
         resp = UserAgent().urlopen(LISTENER_URL)
